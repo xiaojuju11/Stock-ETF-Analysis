@@ -7,6 +7,7 @@ import pandas as pd
 
 from . import db
 from .analysis import backtest, compare
+from .context import cross_section, seasonal
 from .pipeline import latest
 
 
@@ -54,6 +55,13 @@ def view(sector, start="", end="", run=0, code="", kind=""):
             AND c.day BETWEEN ? AND ? ORDER BY c.day,c.code""",
             con,
             params=(run, sector, start, end),
+        )
+        market = pd.read_sql(
+            """SELECT c.day,c.code,c.adj,i.sector,i.kind FROM clean_quotes c
+            JOIN instruments i ON c.run=i.run AND c.code=i.code
+            WHERE c.run=? AND i.kind!='指数' ORDER BY day""",
+            con,
+            params=(run,),
         )
     if q.empty:
         raise ValueError("所选范围没有交易记录")
@@ -119,6 +127,8 @@ def view(sector, start="", end="", run=0, code="", kind=""):
             comparison=comparison,
             findings=findings,
             annual=annual,
+            cross=cross_section(market, start, end),
+            seasons=seasonal(market),
             models=models,
             predictions=pred,
             basket=backtest(q, codes[1:], codes[0]),

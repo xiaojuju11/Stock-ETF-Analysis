@@ -263,6 +263,39 @@ function spark(y, col) {
 function star(code) {
   return `<button data-star="${code}" class="star ${watch.has(code) ? "saved" : ""}" aria-label="切换自选 ${code}">${watch.has(code) ? "★" : "☆"}</button>`;
 }
+function marketContext() {
+  const x = v.cross;
+  const rows = x?.rows || [],
+    count = rows.filter((r) => r.delta > 0).length;
+  return `<article class="panel"><h2>五行业同区间比较</h2>${
+    !x
+      ? '<p class="note">全体共同交易日不足，请扩大日期范围。</p>'
+      : `
+ <p class="sub">${x.first} 至 ${x.last}，20 只标的同时有价格的首尾日期，${x.observations} 组共同有效日收益。</p>
+ ${table(
+   [
+     "行业",
+     "三股收益中位数",
+     "ETF 收益",
+     "收益差（百分点）",
+     "三股波动率中位数",
+     "ETF 波动率",
+   ],
+   rows.map((r) => [
+     `<button class="link" data-sector="${r.sector}">${r.sector}</button>`,
+     signed(r.stock),
+     signed(r.etf),
+     n(r.delta),
+     pct(r.stock_vol),
+     pct(r.etf_vol),
+   ]),
+ )}
+ <p class="callout">有 ${count} 个行业的个股收益中位数高于对应 ETF。中位数描述样本分布，等权投资结果可在<a class="link" href="#portfolio">组合回测</a>中查看。</p>`
+  }</article>
+ <article class="panel"><h2>行业 ETF 月度季节性</h2>
+ <p class="sub">全快照按月末收盘价计算月收益，剔除首尾月份，按日历月取均值。红色表示上涨，绿色表示下跌，悬停查看样本量。</p>
+ <div id="season" class="chart"></div><p class="note">单月仅有数年观测，色块反映样本期的历史差异，不代表稳定规律。</p></article>`;
+}
 function overview() {
   const c = v.comparison,
     ms = c.metrics,
@@ -347,7 +380,40 @@ function overview() {
    ]),
  )}
  <p class="note">${v.meta[0].name}跟踪${v.meta[0].track}。以 ${c.pairs} 组共同有效日收益估算波动率，回撤按正数记录。缺失交易日不填补。星标可加入自选。</p></article>
- <div class="grid split"><article class="panel"><h2>风险与收益分布</h2><div class="chart" id="scatter"></div></article><article class="panel"><h2>年度收益对比</h2><p class="sub">全快照各年首尾收盘价，末年截至最新可用交易日</p><div class="chart" id="annual"></div></article></div>`;
+ <div class="grid split"><article class="panel"><h2>风险与收益分布</h2><div class="chart" id="scatter"></div></article><article class="panel"><h2>年度收益对比</h2><p class="sub">全快照各年首尾收盘价，末年截至最新可用交易日</p><div class="chart" id="annual"></div></article></div>${marketContext()}`;
+  const names = v.seasons.map((r) => r.sector);
+  Plotly.newPlot(
+    "season",
+    [
+      {
+        type: "heatmap",
+        z: v.seasons.map((r) => r.means),
+        y: names,
+        x: Array.from({ length: 12 }, (_, i) => i + 1 + "月"),
+        colorscale: [
+          [0, "#007b70"],
+          [0.5, "#f4f7fc"],
+          [1, "#cb454e"],
+        ],
+        zmid: 0,
+        xgap: 2,
+        ygap: 2,
+        showscale: false,
+        customdata: v.seasons.map((r) => r.counts),
+        hovertemplate:
+          "%{y} · %{x} 平均收益 %{z:.2f}%<br>样本数 %{customdata}<extra></extra>",
+        texttemplate: innerWidth >= 850 ? "%{z:.1f}%" : "",
+      },
+    ],
+    {
+      margin: { l: 52, r: 6, b: 43, t: 10 },
+      xaxis: { fixedrange: true },
+      yaxis: { fixedrange: true },
+      font: { size: 12, color: "#35516a" },
+    },
+    { displayModeBar: false, responsive: true },
+  );
+
   plot("mainPlot", lines, metric == "nav" ? "" : "%");
   plot(
     "scatter",

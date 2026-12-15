@@ -112,6 +112,38 @@ def workbook(v):
             for r in v["models"]
         ],
     )
+    x = v["cross"]
+    if x:
+        sheet(
+            "跨行业同窗",
+            [
+                "行业",
+                "个股中位数 %",
+                "ETF %",
+                "差额百分点",
+                "个股波动中位数 %",
+                "ETF波动 %",
+                "共同起点",
+                "共同终点",
+            ],
+            [
+                [
+                    r[k]
+                    for k in ("sector", "stock", "etf", "delta", "stock_vol", "etf_vol")
+                ]
+                + [x["first"], x["last"]]
+                for r in x["rows"]
+            ],
+        )
+    sheet(
+        "ETF月度季节性",
+        ["行业", "月份", "全快照平均月收益 %", "样本数"],
+        [
+            [r["sector"], i + 1, val, r["counts"][i]]
+            for r in v["seasons"]
+            for i, val in enumerate(r["means"])
+        ],
+    )
     info = v["info"]
     meta = sheet(
         "筛选与来源",
