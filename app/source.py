@@ -24,10 +24,10 @@ def last_close():
     return (n.date() - timedelta(days=int(n.hour < 18))).strftime("%Y%m%d")
 
 
-def prices(symbol, end, adjust):
+def prices(symbol, end, adjust, via_ak=False):
     import os
 
-    if os.getenv("MARKET_FEED") == "akshare":
+    if via_ak or os.getenv("MARKET_FEED") == "akshare":
         import akshare as ak
 
         data = ak.stock_zh_a_hist_tx(symbol, START, end, adjust)
@@ -65,15 +65,15 @@ def prices(symbol, end, adjust):
     return pd.DataFrame(rows, columns=["day", "price", "volume"])
 
 
-def fetch(code, kind, end):
+def read_pair(code, kind, end, via_ak):
     import os
 
     symbol = ("sh" if code[0] in "56" or kind == "指数" else "sz") + code
-    df = prices(symbol, end, "")
+    df = prices(symbol, end, "", via_ak)
     if kind == "指数":
         df["adj"] = df.price
     else:
-        adjusted = prices(symbol, end, "hfq")
+        adjusted = prices(symbol, end, "hfq", via_ak)
         df = df.merge(
             adjusted[["day", "price"]].rename(columns={"price": "adj"}),
             on="day",
@@ -82,7 +82,7 @@ def fetch(code, kind, end):
         )
     provider = (
         "AKShare / stock_zh_a_hist_tx"
-        if os.getenv("MARKET_FEED") == "akshare"
+        if via_ak or os.getenv("MARKET_FEED") == "akshare"
         else "腾讯证券 / fqkline"
     )
     df["day"] = pd.to_datetime(df.day).dt.strftime("%Y-%m-%d")
@@ -92,6 +92,15 @@ def fetch(code, kind, end):
     df["source"] = provider
     df["fetched"] = now().isoformat(timespec="seconds")
     return df
+
+
+def fetch(code, kind, end):
+    import requests
+
+    try:
+        return read_pair(code, kind, end, False)
+    except (requests.RequestException, ValueError, KeyError, TypeError):
+        return read_pair(code, kind, end, True)
 
 
 def collect(end=None, progress=print, directory=STORE, reader=fetch):
