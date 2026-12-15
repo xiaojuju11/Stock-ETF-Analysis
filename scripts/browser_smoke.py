@@ -1,0 +1,84 @@
+"""Run against a local server with a published snapshot. Requires Chrome and playwright."""
+
+from pathlib import Path
+import sys
+from playwright.sync_api import sync_playwright, expect
+
+url = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8765"
+out = Path("output/playwright")
+out.mkdir(exist_ok=True, parents=True)
+with sync_playwright() as pw:
+    browser = pw.chromium.launch(channel="chrome", headless=True)
+    p = browser.new_page(viewport={"width": 1440, "height": 1000})
+    errors = []
+    p.on("pageerror", lambda err: errors.append(str(err)))
+    p.set_default_timeout(18000)
+
+    def shot(name):
+        p.wait_for_timeout(320)
+        p.screenshot(path=out / (name + ".png"))
+        assert p.evaluate("document.documentElement.scrollWidth<=window.innerWidth"), (
+            name
+        )
+        print("OK", name, flush=True)
+
+    def click(name):
+        p.get_by_role("button", name=name, exact=True).first.click()
+
+    def go(name):
+        p.get_by_role("navigation").get_by_text(name, exact=True).click()
+        expect(p.locator("h1")).to_have_text(name, timeout=12000)
+
+    p.goto(url)
+    p.wait_for_selector("#mainPlot .main-svg")
+    shot("overview")
+    click("新能源")
+    expect(p.locator(".heading p")).to_contain_text("新能源")
+    click("近3月")
+    p.wait_for_selector('[data-range="3M"].on')
+    click("波动率")
+    p.wait_for_selector('[data-metric="vol"].on')
+    click("收益")
+    click("月")
+    click("切换自选 516160")
+    p.wait_for_selector("button.saved")
+    go("行情明细")
+    p.select_option("#filter", "002594")
+    expect(p.locator("tbody tr").first).to_contain_text("比亚迪")
+    p.wait_for_selector('a[href*="code=002594"]')
+    click("下一页")
+    shot("records")
+    click("详情 →")
+    expect(p.locator("dialog")).to_contain_text("采集时间")
+    shot("detail")
+    click("关闭")
+    for name in ["导出 Excel", "导出分析报告"]:
+        with p.expect_download() as wait:
+            p.get_by_text(name, exact=True).click()
+        file = wait.value
+        assert not file.failure(), file.failure()
+        assert file.path().stat().st_size > 3000
+    go("波动预测")
+    p.select_option("#model", index=0)
+    p.select_option("#symbol", "300750")
+    p.wait_for_selector("#forecast .main-svg")
+    shot("models")
+    go("组合回测")
+    p.wait_for_selector("button.saved")
+    p.fill("#threshold", "24")
+    click("更新预警")
+    shot("portfolio")
+    go("数据中心")
+    shot("jobs")
+    go("行业对比")
+    p.fill("#start", "2030-01-01")
+    click("应用")
+    click("重置筛选")
+    p.wait_for_selector("#mainPlot .main-svg")
+    p.set_viewport_size({"width": 390, "height": 844})
+    shot("mobile")
+    for name in ["行情明细", "波动预测", "组合回测", "数据中心"]:
+        go(name)
+        shot("mobile-" + p.url.split("#")[-1])
+    assert not errors, errors
+    browser.close()

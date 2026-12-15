@@ -12,3 +12,6 @@ exports/
 *.log
 node_modules/
 .DS_Store
+
+.playwright-cli/
+output/

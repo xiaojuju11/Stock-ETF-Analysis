@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>同行研析 · 股票与行业 ETF</title>
+    <link rel="icon" href="/mark.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/plotly.js"></script>
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="wrap top">
+        <a href="#overview" class="brand"
+          ><img width="33" height="33" src="/mark.svg" alt="" />同行研析</a
+        >
+        <nav aria-label="主导航">
+          <a href="#overview">行业对比</a><a href="#records">行情明细</a
+          ><a href="#models">波动预测</a><a href="#portfolio">组合回测</a
+          ><a href="#jobs">数据中心</a>
+        </nav>
+        <a class="status" href="#jobs" id="status"></a>
+      </div>
+    </header>
+    <main class="wrap">
+      <section id="toolbar"></section>
+      <section id="notice" aria-live="polite"></section>
+      <div id="content"><p class="panel loading">正在读取行情快照…</p></div>
+      <footer>
+        同行研析　 /　 日频收盘数据　 /　 课程研究用途　
+        <span>历史表现无法保证未来收益</span>
+      </footer>
+    </main>
+    <dialog id="detail"></dialog>
+    <div role="status" id="toast" hidden></div>
+  </body>
+</html>
