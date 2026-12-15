@@ -1,0 +1,254 @@
+"""In-memory export. All numerical inputs come from views.view."""
+
+import threading
+from datetime import date
+from io import BytesIO
+
+from docx import Document
+from docx.oxml.ns import qn
+from docx.shared import Inches, Pt
+from matplotlib.figure import Figure
+from openpyxl import Workbook
+from openpyxl.styles import Font, PatternFill
+from openpyxl.utils import get_column_letter
+
+PLOT_LOCK = threading.Lock()
+COLORS = ["#1260C3", "#02957C", "#E78022", "#895ACD"]
+
+
+def file_bytes(doc):
+    buffer = BytesIO()
+    doc.save(buffer)
+    return buffer.getvalue()
+
+
+def workbook(v):
+    book = Workbook()
+    book.remove(book.active)
+
+    def sheet(title, head, rows):
+        ws = book.create_sheet(title)
+        ws.append(head)
+        for row in rows:
+            ws.append(row)
+        for c in ws[1]:
+            c.fill = PatternFill("solid", fgColor="163455")
+            c.font = Font(bold=True, color="FFFFFF")
+        ws.freeze_panes = "B2"
+        ws.auto_filter.ref = ws.dimensions
+        for i in range(1, len(head) + 1):
+            ws.column_dimensions[get_column_letter(i)].width = 21
+        return ws
+
+    cols = [
+        "code",
+        "name",
+        "kind",
+        "price",
+        "adj",
+        "volume",
+        "ret",
+        "vol7",
+        "vol30",
+        "flag",
+        "source",
+        "fetched",
+    ]
+    daily = sheet(
+        "行情明细",
+        [
+            "日期",
+            "代码",
+            "名称",
+            "类型",
+            "收盘价",
+            "后复权收盘价",
+            "成交量（股或份）",
+            "日收益率",
+            "7日年化波动率",
+            "30日年化波动率",
+            "标记",
+            "来源",
+            "采集时间",
+        ],
+        [[date.fromisoformat(r["day"])] + [r[k] for k in cols] for r in v["records"]],
+    )
+    for row in daily.iter_rows(min_row=2, min_col=8, max_col=10):
+        for c in row:
+            c.number_format = "0.0000%"
+    comp = v["comparison"]
+    sheet(
+        "行业比较",
+        [
+            "代码",
+            "标的",
+            "区间收益 %",
+            "年化波动 %",
+            "最大回撤 %",
+            "相对 ETF 百分点",
+            "缺口",
+        ],
+        [
+            [r[k] for k in ["code", "name", "gain", "vol", "draw", "spread", "missing"]]
+            for r in comp["metrics"]
+        ],
+    )
+    sheet(
+        "波动率预测",
+        ["日期", "代码", "模型", "预测 %", "实际 %", "目标结束日"],
+        [
+            [
+                r[k]
+                for k in ["day", "code", "model", "prediction", "actual", "target_end"]
+            ]
+            for r in v["predictions"]
+        ],
+    )
+    sheet(
+        "全样本评估",
+        ["模型", "测试 MAE", "测试 RMSE", "有效样本"],
+        [
+            [r["model"], *[r["scores"]["test"][k] for k in ("mae", "rmse", "n")]]
+            for r in v["models"]
+        ],
+    )
+    info = v["info"]
+    meta = sheet(
+        "筛选与来源",
+        ["项目", "内容"],
+        [
+            ["快照", info["id"]],
+            ["类型", info["mode"]],
+            ["创建", info["created"]],
+            ["行业", v["sector"]],
+            ["请求区间", " 至 ".join(v["requested"])],
+            ["比较区间", comp["days"][0] + " 至 " + comp["days"][-1]],
+            ["明细筛选", v["filter_code"] or v["filter_kind"] or "全部"],
+            ["复权", "股票与ETF采用后复权，指数仅供参照"],
+            ["原始行数", info["quality"]["input"]],
+            ["清洗后", info["quality"]["clean"]],
+            ["数据指纹", info["fingerprint"]],
+            ["说明", "行业比较及预测使用全组，明细筛选只适用于行情明细"],
+        ],
+    )
+    meta.column_dimensions["B"].width = 80
+    return file_bytes(book)
+
+
+def figure(v, kind):
+    c = v["comparison"]
+    fig = Figure(figsize=(8, 3.15), layout="constrained")
+    ax = fig.subplots()
+    for m, color in zip(c["metrics"], COLORS):
+        ax.plot(
+            c[kind][m["code"]],
+            label=m["code"] + " " + ("ETF" if m["kind"] == "ETF" else "Stock"),
+            color=color,
+            lw=1.5,
+        )
+    days = c["days"]
+    ticks = sorted({int(i * (len(days) - 1) / 4) for i in range(5)})
+    ax.set_xticks(ticks, [days[i] for i in ticks])
+    ax.set_title("Growth of 100" if kind == "nav" else "Drawdown (%)", loc="left")
+    ax.legend(ncol=4, fontsize=8, loc="upper center", bbox_to_anchor=(0.5, -0.13))
+    ax.grid(axis="y", alpha=0.25)
+    out = BytesIO()
+    fig.savefig(out, format="png", dpi=155)
+    out.seek(0)
+    return out
+
+
+def fmt(x):
+    return "—" if x is None else f"{x:.2f}"
+
+
+def report(v):
+    doc = Document()
+    section = doc.sections[0]
+    section.top_margin = section.bottom_margin = Inches(0.72)
+    for style in ["Normal", "Title", "Heading 1"]:
+        s = doc.styles[style]
+        s.font.name = "Calibri"
+        s.element.get_or_add_rPr().rFonts.set(qn("w:eastAsia"), "Microsoft YaHei")
+    doc.styles["Normal"].font.size = Pt(10)
+    info = v["info"]
+    c = v["comparison"]
+    qs = info["quality"]
+
+    def table(head, rows):
+        tb = doc.add_table(rows=0, cols=len(head))
+        tb.style = "Light Shading Accent 1"
+        for r in [head, *rows]:
+            for cell, value in zip(tb.add_row().cells, r):
+                cell.text = str(value)
+
+    doc.add_heading(v["sector"] + "个股与行业 ETF 的风险收益", 0)
+    mode = "公开行情" if info["mode"] == "market" else "模拟数据，仅供流程演示"
+    doc.add_paragraph(
+        f"{mode}　快照 #{info['id']}　{c['days'][0]} 至 {c['days'][-1]}　共同交易日 {c['common']} 天"
+    )
+    doc.add_paragraph(
+        "同一行业中，三只个股能否取得比行业 ETF 更高的区间收益？为此承担了多大回撤？"
+    )
+    table(
+        ["代码", "标的", "收益 %", "波动 %", "回撤 %", "超额百分点"],
+        [
+            [
+                m["code"],
+                m["name"],
+                *[fmt(m[k]) for k in ("gain", "vol", "draw", "spread")],
+            ]
+            for m in c["metrics"]
+        ],
+    )
+    doc.add_paragraph(" ".join(v["findings"][:-1]))
+    with PLOT_LOCK:
+        doc.add_picture(figure(v, "nav"), width=Inches(6.35))
+    doc.add_paragraph(
+        f"比较口径　以首个共同收盘日为 100，使用后复权价格。波动率按 {c['pairs']} 个共同有效日收益的样本标准差乘以 √252，回撤以正数表示损失。空值代表数据不足。"
+    )
+    doc.add_paragraph(
+        "全库质量　"
+        + f"原始 {qs['input']:,} 条，清洗后 {qs['clean']:,} 条，重复 {qs['duplicates']} 条，无效 {qs['invalid']} 条，冲突 {qs['conflict']} 条。超过 10% 的单日变动保留并标记。"
+    )
+    doc.add_page_break()
+    doc.add_heading("回撤与未来五日波动率", 1)
+    with PLOT_LOCK:
+        doc.add_picture(figure(v, "draw"), width=Inches(6.35))
+    s = info["summary"]
+    doc.add_paragraph(
+        f"全样本模型评估　{s['test_start']} 至 {s['test_end']}。按日期先后训练、验证、测试，剔除跨界标签。输入为历史波动、收益、动量与相对成交量。目标是未来 5 个交易日日收益的年化标准差。"
+    )
+    table(
+        ["模型", "验证 MAE", "测试 MAE", "测试 RMSE", "测试样本"],
+        [
+            [
+                m["model"],
+                fmt(m["scores"]["validation"]["mae"]),
+                fmt(m["scores"]["test"]["mae"]),
+                fmt(m["scores"]["test"]["rmse"]),
+                m["scores"]["test"]["n"],
+            ]
+            for m in v["models"]
+        ],
+    )
+    doc.add_paragraph(
+        v["findings"][-1]
+        + " 误差单位为波动率百分点。评估覆盖五个行业，独立于行情筛选。"
+    )
+    doc.add_paragraph(
+        "数据来源　"
+        + (
+            "腾讯证券日线或 AKShare 腾讯接口，详见配套工作簿。"
+            if info["mode"] == "market"
+            else "固定种子模拟序列。"
+        )
+        + " 快照时间 "
+        + info["created"]
+    )
+    doc.add_paragraph(
+        "局限　固定样本存在选择偏差。ETF 跟踪"
+        + v["meta"][0]["track"]
+        + "，行业覆盖可能不同。历史比较不构成投资建议。"
+    )
+    return file_bytes(doc)
