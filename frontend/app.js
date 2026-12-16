@@ -60,6 +60,7 @@ let state,
   metric = "nav",
   period = "day",
   range = "1Y",
+  showMA = false,
   page = 1,
   filter = "",
   symbol = "",
@@ -67,9 +68,39 @@ let state,
   sortAsc = false,
   requestId = 0,
   timer,
-  toastTimer;
+  toastTimer,
+  settingsLoaded = false,
+  backups = [],
+  dictData = null;
 const watch = new Set(JSON.parse(localStorage.watch || "[]"));
 let threshold = Number(localStorage.threshold || 30);
+async function syncSettings() {
+  if (settingsLoaded) return;
+  settingsLoaded = true;
+  try {
+    const s = await api("settings");
+    if (Array.isArray(s.watch) && (s.watch.length || !watch.size)) {
+      watch.clear();
+      s.watch.forEach((c) => watch.add(c));
+      localStorage.watch = JSON.stringify([...watch]);
+    }
+    if (typeof s.threshold === "number" && s.threshold >= 1) {
+      threshold = s.threshold;
+      localStorage.threshold = threshold;
+    }
+  } catch {
+    // Fallback to localStorage
+  }
+}
+function saveSettings() {
+  localStorage.watch = JSON.stringify([...watch]);
+  localStorage.threshold = threshold;
+  api("settings", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ watch: [...watch], threshold }),
+  }).catch(() => {});
+}
 const route = () =>
   Object.hasOwn(titles, location.hash.slice(1))
     ? location.hash.slice(1)
@@ -152,7 +183,7 @@ function toolbar() {
       : "股票与行业 ETF 风险收益对比";
   const url = "/api/view?" + new URLSearchParams(currentFilter());
   $("#toolbar").innerHTML =
-    `<div class="heading"><div><h1>${titles[r]}</h1><p>${description}</p></div>${!jobs && v ? `<div class="cluster"><a class="btn" href="${url}&export=xlsx">${icon} 导出 Excel</a><a class="btn primary" href="${url}&export=docx">${icon} 导出分析报告</a></div>` : ""}</div>` +
+    `<div class="heading"><div><h1>${titles[r]}</h1><p>${description}</p></div>${!jobs && v ? `<div class="cluster"><a class="btn" href="${url}&export=csv">${icon} 导出 CSV</a><a class="btn" href="${url}&export=xlsx">${icon} 导出 Excel</a><a class="btn primary" href="${url}&export=docx">${icon} 导出分析报告</a></div>` : ""}</div>` +
     (jobs || !q
       ? ""
       : `<div class="controls">${segments(
@@ -314,6 +345,15 @@ function overview() {
     ),
   );
   if (metric == "nav") {
+    if (showMA && period == "day" && c.ma) {
+      const ma7 = line("ETF MA7", c.days, c.ma.ma7, "#0c8599", 5);
+      ma7.line.dash = "dash";
+      ma7.line.width = 1.5;
+      const ma30 = line("ETF MA30", c.days, c.ma.ma30, "#c2255c", 6);
+      ma30.line.dash = "dashdot";
+      ma30.line.width = 1.5;
+      lines.push(ma7, ma30);
+    }
     const lookup = new Map(c.days.map((d, i) => [d, c.benchmark[i]]));
     const base = line(
       "沪深300",
@@ -340,9 +380,13 @@ function overview() {
    metric,
  )}</div>
  ${legend(lines, "mainPlot")}<div class="chart" id="mainPlot" aria-label="${label}走势图"></div>
- <div class="spread"><small>${metric == "nav" ? "后复权收盘价归一化，虚线为市场参照" : metric == "vol" ? "按连续 30 个交易日计算，窗口不足时留空" : "按区间内历次高点计算，数值越大回撤越深"}</small>${
+ <div class="spread"><small>${metric == "nav" ? "后复权收盘价归一化，虚线为市场参照" : metric == "vol" ? "基于连续历史 30 个交易日日收益计算，缺口处不填零" : "按区间内历次高点计算，数值越大回撤越深"}</small>${
    metric == "nav"
-     ? segments(
+     ? `<div class="cluster">${
+         period == "day" && c.ma
+           ? `<button type="button" class="subbtn ${showMA ? "on" : ""}" data-action="toggle-ma" aria-pressed="${showMA}">ETF 均线</button>`
+           : ""
+       }${segments(
          [
            ["day", "日"],
            ["week", "周"],
@@ -350,7 +394,7 @@ function overview() {
          ],
          "period",
          period,
-       )
+       )}</div>`
      : ""
  }</div>
  </article><article class="panel"><div class="spread"><h2>区间收益排名</h2>${tag(sector + " / 4 只")}</div>
@@ -364,6 +408,8 @@ function overview() {
      "收盘价（元）",
      "区间收益",
      "相对 ETF（百分点）",
+     "月环比",
+     "年同比",
      "年化波动率",
      "最大回撤",
      "缺失日",
@@ -374,6 +420,8 @@ function overview() {
      n(m.last, i ? 2 : 3),
      signed(m.gain),
      i ? (m.spread > 0 ? "+" : "") + n(m.spread) : "基准",
+     signed(m.mom),
+     signed(m.yoy),
      pct(m.vol),
      pct(m.draw),
      m.missing,
@@ -523,7 +571,9 @@ function models() {
       (r) => r.code == symbol && r.model == "历史基线",
     );
   const last = rows.at(-1),
-    sample = v.models.find((m) => m.model == model).scores.by_code[symbol];
+    activeModel = v.models.find((m) => m.model == model),
+    sample = activeModel?.scores.by_code[symbol],
+    importance = activeModel?.scores.importance || [];
   const lines = [
     line(
       "实际波动率",
@@ -561,7 +611,7 @@ function models() {
    ["该标的测试 MAE（百分点）", n(sample?.mae)],
    ["该标的测试样本", sample?.n || 0],
  ])}
- <article class="panel"><div class="spread"><h2>预测与实际走势</h2>${tag("快照 #" + run + " / " + s.trees + " 棵树")}</div>
+ <article class="panel"><div class="spread"><h2>预测与实际走势</h2>${tag("快照 #" + v.info.id + " / " + s.trees + " 棵树")}</div>
  ${rows.length ? `${legend(lines, "forecast")}<div class="chart" id="forecast"></div><p class="sub">横轴为预测发起日，目标为之后 5 个交易日日收益的样本标准差 × √252。选中区间按发起日筛选。实际值待观测或缺失时留空。</p>` : `<p class="callout">此区间没有测试预测，测试从 ${s.test_start} 开始。<button class="link" data-range="all">查看全部</button></p>`}
  </article><article class="panel"><h2>模型评估与管理</h2><p class="sub">5 个行业的 20 只研究标的　 /　 测试期 ${s.test_start} 至 ${s.test_end}　 /　 误差单位为百分点</p>
  ${table(
@@ -588,6 +638,13 @@ function models() {
  )}
  <p class="callout">${v.findings.at(-1)}</p><p class="note">训练期 ${s.train_start} 至 ${s.train_end}，共 ${s.train_rows} 个样本。验证期 ${s.validation_start} 至 ${s.validation_end}。每个区间末尾清除标签跨界的样本。输入为过去 5、10、20 日波动率、当日收益、10 日动量与相对成交量。停用仅影响曲线选择，历史评估保留。</p>
  <button data-action="train">用当前数据源注册 ${s.trees == 48 ? 80 : 48} 棵树的版本</button></article>
+ <article class="panel"><div class="spread"><h2>特征重要性（${esc(model)}）</h2>${tag("归一化权重 %")}</div>
+ ${
+   importance.length
+     ? `<p class="sub">反映 6 个输入特征在当前模型中的相对贡献（树模型取分裂增益权重，岭回归取标准化系数绝对值占比）。</p><div class="chart compact" id="importance"></div>`
+     : `<p class="note">该历史快照（schema v${v.info.config?.schema || 1}）未记录特征权重，重新采集后即可查看各模型的特征贡献。</p>`
+ }
+ </article>
  ${
    rows.length
      ? `<article class="panel"><h2>最近 10 次预测</h2>${table(
@@ -606,41 +663,108 @@ function models() {
      : ""
  }`;
   if (rows.length) plot("forecast", lines, "%");
+  if (importance.length) {
+    const ordered = [...importance].reverse();
+    Plotly.newPlot(
+      "importance",
+      [
+        {
+          type: "bar",
+          orientation: "h",
+          x: ordered.map((item) => item.weight),
+          y: ordered.map((item) => item.label),
+          text: ordered.map((item) => n(item.weight, 1) + "%"),
+          textposition: "outside",
+          marker: { color: "#185FD5" },
+          hovertemplate: "%{y}：%{x:.2f}%<extra></extra>",
+        },
+      ],
+      {
+        margin: { l: 90, r: 48, t: 10, b: 30 },
+        paper_bgcolor: "transparent",
+        plot_bgcolor: "transparent",
+        xaxis: { ticksuffix: "%", gridcolor: "#e5edf5", fixedrange: true },
+        yaxis: { fixedrange: true },
+        font: {
+          family: "Segoe UI, Microsoft YaHei, sans-serif",
+          size: 12,
+          color: "#35516a",
+        },
+      },
+      { displayModeBar: false, responsive: true },
+    );
+  }
 }
 function portfolio() {
-  const b = v.basket,
-    lines = [
-      line("三股等权", b.day, b.basket, colors[0]),
-      line(v.meta[0].name, b.day, b.etf, colors[1], 1),
-    ];
+  const b = v.basket;
+  const hasBasket = b && Array.isArray(b.basket) && b.basket.length >= 2;
+  const bs = b?.summary;
+  const lines = hasBasket
+    ? [
+        line("三股等权", b.day, b.basket, colors[0]),
+        line(v.meta[0].name, b.day, b.etf, colors[1], 1),
+      ]
+    : [];
   const events = [];
   for (const m of v.comparison.metrics) {
     const seq = v.comparison.vol[m.code];
     seq.forEach((x, i) => {
-      if (i && x >= threshold && seq[i - 1] != null && seq[i - 1] < threshold)
+      if (i && x != null && x >= threshold && seq[i - 1] != null && seq[i - 1] < threshold)
         events.push([v.comparison.days[i], m.name, pct(x), pct(threshold)]);
     });
   }
   events.sort((a, b) => b[0].localeCompare(a[0]));
   $("#content").innerHTML =
-    `<div class="grid"><article class="panel"><h2>等权组合与行业 ETF</h2>${legend(lines, "basket")}<div class="chart" id="basket"></div>
- <p class="note">仅取四只标的均有收盘价的日期。首日按三只个股各 1/3 建仓，每月最后一个共同交易日收盘再平衡。起点 100，未计税费与滑点。固定样本存在选择偏差。</p></article>
- <article class="panel"><h2>组合区间收益</h2><p class="value">${signed(b.basket.at(-1) - 100)}</p>
- <p class="note">同期 ETF 收益　${signed(b.etf.at(-1) - 100)}</p><p class="callout">三股等权组合相对 ETF 收益差为 ${n(b.basket.at(-1) - b.etf.at(-1))} 个百分点。</p>
- <h3 style="margin-top:20px">本行业自选</h3>${v.meta.map((m) => `<div class="spread" style="margin-top:10px"><span>${star(m.code)}${m.name}</span><small>${m.code}</small></div>`).join("")}<p class="note">星标保存在本机浏览器。已关注 ${watch.size} 只标的。</p></article></div>
+    `<div class="grid"><article class="panel"><h2>等权组合与行业 ETF</h2>${
+      hasBasket
+        ? `${legend(lines, "basket")}<div class="chart" id="basket"></div>
+ <p class="note">仅取四只标的均有收盘价的日期（${bs?.days || b.day.length} 个共同交易日）。首日按三只个股各 1/3 建仓，每月最后一个共同交易日收盘再平衡。起点 100，未计税费与滑点。固定样本存在选择偏差。</p>`
+        : '<p class="callout">当前时间区间内四只标的共同交易日不足两天，请扩大日期范围后查看组合回测。</p>'
+    }</article>
+ <article class="panel"><h2>组合区间收益</h2>${
+   hasBasket
+     ? `<p class="value">${signed(b.basket.at(-1) - 100)}</p>
+ <p class="note">同期 ETF 收益　${signed(b.etf.at(-1) - 100)}</p><p class="callout">三股等权组合相对 ETF 收益差为 ${n(b.basket.at(-1) - b.etf.at(-1))} 个百分点。</p>`
+     : '<p class="note">暂无可计算的组合区间收益。</p>'
+ }
+ <h3 style="margin-top:20px">本行业自选</h3>${v.meta.map((m) => `<div class="spread" style="margin-top:10px"><span>${star(m.code)}${m.name}</span><small>${m.code}</small></div>`).join("")}<p class="note">星标与阈值已同步保存到数据库。已关注 ${watch.size} 只标的。</p></article></div>
+ ${
+   bs
+     ? `<article class="panel"><h2>回测风险收益对照</h2>${table(
+         ["策略", "区间收益", "年化波动率", "最大回撤", "收益波动比"],
+         [
+           [
+             "三股等权（按月再平衡）",
+             signed(bs.basket_gain),
+             pct(bs.basket_vol),
+             pct(bs.basket_draw),
+             n(bs.basket_ratio),
+           ],
+           [
+             v.meta[0].name,
+             signed(bs.etf_gain),
+             pct(bs.etf_vol),
+             pct(bs.etf_draw),
+             n(bs.etf_ratio),
+           ],
+         ],
+       )}<p class="note">收益波动比为年化收益与年化波动率之比（无风险利率取 0），用于同区间风险调整表现横向对比。</p></article>`
+     : ""
+ }
  <article class="panel"><div class="spread"><div><h2>波动预警　${tag(events.length + " 次上穿", events.length ? "warn" : "good")}</h2><p class="sub">回看本行业 30 日滚动波动率首次从下方达到阈值的日期。连续超限只记录一次。</p></div><form id="alertForm" class="cluster">阈值 <input id="threshold" aria-label="预警阈值" required type="number" min="1" max="300" value="${threshold}"> % <button>更新预警</button></form></div>
- ${events.length ? table(["触发日期", "标的", "年化波动率", "触发阈值"], events) : '<p class="note">本区间没有检测到上穿事件，滚动窗口至少需要 30 个连续有效日收益。</p>'}</article>`;
-  plot("basket", lines, "");
+ ${events.length ? table(["触发日期", "标的", "年化波动率", "触发阈值"], events) : '<p class="note">本区间没有检测到上穿事件。</p>'}</article>`;
+  if (hasBasket) plot("basket", lines, "");
   $("#alertForm").onsubmit = (e) => {
     e.preventDefault();
     threshold = Number($("#threshold").value);
-    localStorage.threshold = threshold;
+    saveSettings();
     portfolio();
   };
 }
 function jobs() {
   const q = state.current?.quality,
     mode = (m) => (m == "market" ? "真实行情" : "模拟回放"),
+    reasonMap = { manual: "手动", auto: "自动", "pre-restore": "恢复前保护" },
     busy = state.jobs[0]?.status == "运行中";
   $("#content").innerHTML =
     `<article class="panel"><div class="spread"><div><h2>自动采集</h2><p class="sub">${state.next ? "服务运行期间每日 18:00（上海时间）执行" + mode(state.schedule) + "，启动时补采。" : "自动采集已关闭。"}日线按日期缓存，失败后可重试。</p></div><div class="cluster"><button data-action="demo" ${busy ? "disabled" : ""}>模拟回放</button><button class="primary" data-action="market" ${busy ? "disabled" : ""}>更新真实行情</button></div></div>
@@ -670,8 +794,13 @@ function jobs() {
  <p class="note">${q.first} 至 ${q.last}。覆盖 ${q.symbols} 只标的和 ${q.sessions} 个交易日。删除精确重复 ${q.duplicates} 条，隔离冲突 ${q.conflict} 条、无效值 ${q.invalid} 条、未匹配代码 ${q.unknown} 条。单日涨跌幅绝对值大于 10% 的记录会保留并标注。</p>
  <p class="note">来源为${state.current.mode == "demo" ? "固定种子模拟数据" : "腾讯证券日线，含 AKShare 腾讯接口"}。按代码连接标的表，将收盘价透视为日期 × 标的矩阵。缺口不会填零。清洗后缺口统计包含剔除的无效记录。</p>
  <details><summary>逐标的质量统计</summary>${table(
-   ["代码", "缺失日", "大幅波动"],
-   Object.entries(q.by_code).map(([k, m]) => [k, m.missing, m.large]),
+   ["代码", "名称", "缺失日", "大幅波动"],
+   Object.entries(q.by_code).map(([k, m]) => [
+     k,
+     esc(state.names?.[k] || "—"),
+     m.missing,
+     m.large,
+   ]),
  )}</details></article>
  <article class="panel"><h2>历史快照</h2>${table(
    ["编号", "创建时间", "来源", "查看"],
@@ -684,6 +813,35 @@ function jobs() {
  )}</article>`
      : ""
  }
+ <article class="panel"><div class="spread"><div><h2>数据库备份与恢复</h2><p class="sub">每次采集完成后自动创建 SQLite 在线备份；支持手动备份与一致性校验恢复。</p></div><button data-action="backup" ${busy ? "disabled" : ""}>立即备份</button></div>
+ ${
+   backups.length
+     ? table(
+         ["备份文件", "方式", "快照 / 清洗行", "大小", "校验", "操作"],
+         backups.map((b) => [
+           esc(b.name),
+           reasonMap[b.reason] || esc(b.reason),
+           `${b.runs} / ${n(b.clean_quotes, 0)}`,
+           n((b.size || 0) / 1024, 1) + " KB",
+           tag(b.integrity == "ok" ? "正常" : b.integrity, b.integrity == "ok" ? "good" : "warn"),
+           `<button data-restore="${esc(b.name)}" ${busy ? "disabled" : ""}>恢复</button>`,
+         ]),
+       )
+     : '<p class="note">暂无备份记录，点击“立即备份”可创建首个校验快照。</p>'
+ }</article>
+ ${
+   dictData
+     ? `<article class="panel"><h2>数据字典与指标口径</h2><details><summary>展开 ${dictData.tables.length} 张数据表结构与 ${dictData.indicators.length} 项指标定义</summary>
+ ${table(
+   ["表名", "用途", "主键 / 索引", "关键字段"],
+   dictData.tables.map((t) => [esc(t.table), esc(t.desc), esc(t.keys), esc(t.fields)]),
+ )}
+ ${table(
+   ["指标名称", "计算公式与口径", "单位"],
+   dictData.indicators.map((x) => [esc(x.name), esc(x.formula), esc(x.unit)]),
+ )}</details></article>`
+     : ""
+ }
  <article class="panel"><h2>最近采集日志</h2>${table(
    ["时间", "任务", "事件"],
    state.events.map((e) => [e.at, "#" + e.job, esc(e.message)]),
@@ -693,12 +851,20 @@ async function load() {
   clearTimeout(timer);
   const id = ++requestId;
   try {
+    await syncSettings();
     const s = await api("state");
     if (id !== requestId) return;
     state = s;
     const busy = state.jobs[0]?.status == "运行中";
     if (busy || !s.jobs.length) timer = setTimeout(load, 3000);
     if (route() == "jobs") {
+      const [bList, dInfo] = await Promise.all([
+        api("backups").catch(() => []),
+        dictData ? Promise.resolve(dictData) : api("dictionary").catch(() => null),
+      ]);
+      if (id !== requestId) return;
+      backups = bList;
+      dictData = dInfo;
       toolbar();
       jobs();
       return;
@@ -710,10 +876,12 @@ async function load() {
       return;
     }
     if (!run) run = state.current.id;
-    if (!start) chooseRange("1Y");
+    if (!start && range != "all") chooseRange("1Y");
     const response = await api("view?" + new URLSearchParams(currentFilter()));
     if (id !== requestId) return;
     v = response;
+    if (!start) start = v.requested[0];
+    if (!end) end = v.requested[1];
     page = 1;
     toolbar();
     ({ overview, records, models, portfolio })[route()]();
@@ -762,7 +930,7 @@ document.addEventListener("click", async (e) => {
     }
     if (d.star) {
       watch.has(d.star) ? watch.delete(d.star) : watch.add(d.star);
-      localStorage.watch = JSON.stringify([...watch]);
+      saveSettings();
       route() == "portfolio" ? portfolio() : overview();
     }
     if (d.row != null) detail(v.records[Number(d.row)]);
@@ -772,7 +940,7 @@ document.addEventListener("click", async (e) => {
     }
     if (d.model) {
       const m = v.models.find((m) => m.model == d.model);
-      await api("models/" + run + "/" + m.model, {
+      await api("models/" + v.info.id + "/" + encodeURIComponent(m.model), {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ enabled: !m.enabled }),
@@ -783,17 +951,41 @@ document.addEventListener("click", async (e) => {
       run = Number(d.run);
       filter = "";
       range = "all";
-      const selected = await api(
-        "view?sector=" + encodeURIComponent(sector) + "&run=" + run,
+      start = "";
+      end = "";
+      if (route() == "overview") load();
+      else location.hash = "overview";
+    }
+    if (d.restore) {
+      if (!confirm(`确定恢复备份 ${d.restore} 吗？系统会先自动备份当前状态。`))
+        return;
+      const res = await api(
+        "backups/" + encodeURIComponent(d.restore) + "/restore",
+        { method: "POST" },
       );
-      start = selected.info.quality.first;
-      end = selected.info.quality.last;
-      location.hash = "overview";
+      run = 0;
+      start = "";
+      end = "";
+      v = null;
+      settingsLoaded = false;
+      toast(`已恢复备份（${res.runs} 个快照，校验正常）`);
+      load();
+    }
+    if (d.action == "toggle-ma") {
+      showMA = !showMA;
+      overview();
+    }
+    if (d.action == "backup") {
+      const created = await api("backups", { method: "POST" });
+      toast(`已创建备份 ${created.name}`);
+      load();
     }
     if (d.action == "reset") {
       run = 0;
       filter = "";
+      range = "1Y";
       start = "";
+      end = "";
       load();
     }
     if (d.action == "close") $("#detail").close();

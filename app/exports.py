@@ -1,9 +1,11 @@
 """In-memory export. All numerical inputs come from views.view."""
 
+import csv
 import threading
 from datetime import date
-from io import BytesIO
+from io import BytesIO, StringIO
 
+import matplotlib
 from docx import Document
 from docx.oxml.ns import qn
 from docx.shared import Inches, Pt
@@ -12,14 +14,61 @@ from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 from openpyxl.utils import get_column_letter
 
+matplotlib.rcParams["font.sans-serif"] = [
+    "Microsoft YaHei",
+    "SimHei",
+    "Noto Sans CJK SC",
+    "DejaVu Sans",
+]
+matplotlib.rcParams["axes.unicode_minus"] = False
+
 PLOT_LOCK = threading.Lock()
 COLORS = ["#1260C3", "#02957C", "#E78022", "#895ACD"]
+
+RECORD_COLS = [
+    "code",
+    "name",
+    "kind",
+    "price",
+    "adj",
+    "volume",
+    "ret",
+    "vol7",
+    "vol30",
+    "flag",
+    "source",
+    "fetched",
+]
+RECORD_HEADERS = [
+    "日期",
+    "代码",
+    "名称",
+    "类型",
+    "收盘价",
+    "后复权收盘价",
+    "成交量（股或份）",
+    "日收益率",
+    "7日年化波动率",
+    "30日年化波动率",
+    "标记",
+    "来源",
+    "采集时间",
+]
 
 
 def file_bytes(doc):
     buffer = BytesIO()
     doc.save(buffer)
     return buffer.getvalue()
+
+
+def csv_bytes(v):
+    buf = StringIO()
+    writer = csv.writer(buf, lineterminator="\r\n")
+    writer.writerow(RECORD_HEADERS)
+    for r in v["records"]:
+        writer.writerow([r["day"]] + [r[k] for k in RECORD_COLS])
+    return buf.getvalue().encode("utf-8-sig")
 
 
 def workbook(v):
@@ -40,38 +89,13 @@ def workbook(v):
             ws.column_dimensions[get_column_letter(i)].width = 21
         return ws
 
-    cols = [
-        "code",
-        "name",
-        "kind",
-        "price",
-        "adj",
-        "volume",
-        "ret",
-        "vol7",
-        "vol30",
-        "flag",
-        "source",
-        "fetched",
-    ]
     daily = sheet(
         "行情明细",
+        RECORD_HEADERS,
         [
-            "日期",
-            "代码",
-            "名称",
-            "类型",
-            "收盘价",
-            "后复权收盘价",
-            "成交量（股或份）",
-            "日收益率",
-            "7日年化波动率",
-            "30日年化波动率",
-            "标记",
-            "来源",
-            "采集时间",
+            [date.fromisoformat(r["day"])] + [r[k] for k in RECORD_COLS]
+            for r in v["records"]
         ],
-        [[date.fromisoformat(r["day"])] + [r[k] for k in cols] for r in v["records"]],
     )
     for row in daily.iter_rows(min_row=2, min_col=8, max_col=10):
         for c in row:
@@ -86,10 +110,25 @@ def workbook(v):
             "年化波动 %",
             "最大回撤 %",
             "相对 ETF 百分点",
+            "月环比 %",
+            "年同比 %",
             "缺口",
         ],
         [
-            [r[k] for k in ["code", "name", "gain", "vol", "draw", "spread", "missing"]]
+            [
+                r[k]
+                for k in [
+                    "code",
+                    "name",
+                    "gain",
+                    "vol",
+                    "draw",
+                    "spread",
+                    "mom",
+                    "yoy",
+                    "missing",
+                ]
+            ]
             for r in comp["metrics"]
         ],
     )
@@ -174,15 +213,18 @@ def figure(v, kind):
     for m, color in zip(c["metrics"], COLORS):
         ax.plot(
             c[kind][m["code"]],
-            label=m["code"] + " " + ("ETF" if m["kind"] == "ETF" else "Stock"),
+            label=f"{m['name']} ({m['code']})",
             color=color,
             lw=1.5,
         )
     days = c["days"]
     ticks = sorted({int(i * (len(days) - 1) / 4) for i in range(5)})
     ax.set_xticks(ticks, [days[i] for i in ticks])
-    ax.set_title("Growth of 100" if kind == "nav" else "Drawdown (%)", loc="left")
-    ax.legend(ncol=4, fontsize=8, loc="upper center", bbox_to_anchor=(0.5, -0.13))
+    ax.set_title(
+        "累计净值走势（起点 = 100）" if kind == "nav" else "历史回撤走势（%）",
+        loc="left",
+    )
+    ax.legend(ncol=4, fontsize=8, loc="upper center", bbox_to_anchor=(0.5, -0.14))
     ax.grid(axis="y", alpha=0.25)
     out = BytesIO()
     fig.savefig(out, format="png", dpi=155)
@@ -268,6 +310,28 @@ def report(v):
         v["findings"][-1]
         + " 误差单位为波动率百分点。评估覆盖五个行业，独立于行情筛选。"
     )
+    bs = (v.get("basket") or {}).get("summary")
+    if bs:
+        doc.add_heading("三股等权组合回测摘要", 1)
+        table(
+            ["策略", "区间收益 %", "年化波动 %", "最大回撤 %", "收益波动比"],
+            [
+                [
+                    "三股等权（按月再平衡）",
+                    fmt(bs["basket_gain"]),
+                    fmt(bs["basket_vol"]),
+                    fmt(bs["basket_draw"]),
+                    fmt(bs["basket_ratio"]),
+                ],
+                [
+                    v["meta"][0]["name"],
+                    fmt(bs["etf_gain"]),
+                    fmt(bs["etf_vol"]),
+                    fmt(bs["etf_draw"]),
+                    fmt(bs["etf_ratio"]),
+                ],
+            ],
+        )
     doc.add_paragraph(
         "数据来源　"
         + (

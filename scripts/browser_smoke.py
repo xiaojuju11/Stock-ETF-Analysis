@@ -42,6 +42,8 @@ with sync_playwright() as pw:
     click("波动率")
     p.wait_for_selector('[data-metric="vol"].on')
     click("收益")
+    click("ETF 均线")
+    p.wait_for_selector('[data-action="toggle-ma"].on')
     click("月")
     click("切换自选 516160")
     p.wait_for_selector("button.saved")
@@ -55,23 +57,29 @@ with sync_playwright() as pw:
     expect(p.locator("dialog")).to_contain_text("采集时间")
     shot("detail")
     click("关闭")
-    for name in ["导出 Excel", "导出分析报告"]:
+    for name in ["导出 CSV", "导出 Excel", "导出分析报告"]:
         with p.expect_download() as wait:
             p.get_by_text(name, exact=True).click()
         file = wait.value
         assert not file.failure(), file.failure()
-        assert file.path().stat().st_size > 3000
+        assert file.path().stat().st_size > 1500
     go("波动预测")
     p.select_option("#model", index=0)
     p.select_option("#symbol", "300750")
     p.wait_for_selector("#forecast .main-svg")
+    p.wait_for_selector("#importance .main-svg")
     shot("models")
     go("组合回测")
     p.wait_for_selector("button.saved")
+    expect(p.locator("#content")).to_contain_text("回测风险收益对照")
     p.fill("#threshold", "24")
     click("更新预警")
     shot("portfolio")
     go("数据中心")
+    expect(p.locator("#content")).to_contain_text("数据库备份与恢复")
+    expect(p.locator("#content")).to_contain_text("数据字典与指标口径")
+    click("立即备份")
+    p.wait_for_selector("[data-restore]")
     shot("jobs")
     go("行业对比")
     p.fill("#start", "2030-01-01")

@@ -10,6 +10,31 @@ from .analysis import backtest, compare
 from .context import cross_section, seasonal
 from .pipeline import latest
 
+_MARKET_CACHE = {}
+
+
+def clear_cache():
+    _MARKET_CACHE.clear()
+
+
+def _market_bundle(con, run):
+    key = (str(db.db_path()), run)
+    cached = _MARKET_CACHE.get(key)
+    if cached is not None:
+        return cached
+    market = pd.read_sql(
+        """SELECT c.day,c.code,c.adj,i.sector,i.kind FROM clean_quotes c
+        JOIN instruments i ON c.run=i.run AND c.code=i.code
+        WHERE c.run=? AND i.kind!='指数' ORDER BY day""",
+        con,
+        params=(run,),
+    )
+    bundle = {"market": market, "seasons": seasonal(market)}
+    if len(_MARKET_CACHE) > 8:
+        _MARKET_CACHE.clear()
+    _MARKET_CACHE[key] = bundle
+    return bundle
+
 
 def safe(data):
     if isinstance(data, dict):
@@ -56,20 +81,21 @@ def view(sector, start="", end="", run=0, code="", kind=""):
             con,
             params=(run, sector, start, end),
         )
-        market = pd.read_sql(
-            """SELECT c.day,c.code,c.adj,i.sector,i.kind FROM clean_quotes c
-            JOIN instruments i ON c.run=i.run AND c.code=i.code
-            WHERE c.run=? AND i.kind!='指数' ORDER BY day""",
-            con,
-            params=(run,),
-        )
+        bundle = _market_bundle(con, run)
+        market = bundle["market"]
     if q.empty:
         raise ValueError("所选范围没有交易记录")
-    comparison = compare(q, codes)
+    sector_history = market[market.code.isin(codes)]
+    comparison = compare(q, codes, history=sector_history)
     dates = comparison["days"]
     q = q[q.day.between(dates[0], dates[-1])]
     idx = q[q.kind == "指数"].set_index("day").adj.reindex(dates)
-    comparison["benchmark"] = (idx / idx.iloc[0] * 100).tolist()
+    first_valid = idx.first_valid_index()
+    comparison["benchmark"] = (
+        (idx / idx.loc[first_valid] * 100).tolist()
+        if first_valid is not None and idx.loc[first_valid] > 0
+        else [None] * len(dates)
+    )
     etf, *stocks = comparison["metrics"]
     metrics = comparison["metrics"]
     for m in metrics:
@@ -128,7 +154,7 @@ def view(sector, start="", end="", run=0, code="", kind=""):
             findings=findings,
             annual=annual,
             cross=cross_section(market, start, end),
-            seasons=seasonal(market),
+            seasons=bundle["seasons"],
             models=models,
             predictions=pred,
             basket=backtest(q, codes[1:], codes[0]),

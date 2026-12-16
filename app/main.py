@@ -11,13 +11,13 @@ import plotly
 from fastapi import FastAPI, HTTPException, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from . import db, pipeline
-from .exports import report, workbook
+from . import backup, db, pipeline
+from .exports import csv_bytes, report, workbook
 from .source import ROOT
-from .universe import GROUPS
-from .views import snapshot, view
+from .universe import GROUPS, META
+from .views import clear_cache, snapshot, view
 
 
 @asynccontextmanager
@@ -46,6 +46,7 @@ def state():
     mode = os.getenv("ETF_MODE", "market")
     return dict(
         sectors=list(GROUPS),
+        names=dict(zip(META.code, META.name)),
         runs=runs,
         current=snapshot(latest) if latest else None,
         jobs=jobs,
@@ -65,6 +66,61 @@ def collect(mode: Literal["market", "demo"], trees: Literal["48", "80"] = "48"):
 
 class Toggle(BaseModel):
     enabled: bool
+
+
+class SettingsBody(BaseModel):
+    watch: list[str] = Field(default_factory=list)
+    threshold: float = Field(default=30, ge=1, le=300)
+
+
+@app.get("/api/settings")
+def get_settings():
+    return {
+        "watch": db.get_setting("watch", []),
+        "threshold": db.get_setting("threshold", 30),
+    }
+
+
+@app.put("/api/settings")
+def put_settings(body: SettingsBody):
+    cleaned = list(dict.fromkeys(str(c).strip() for c in body.watch if str(c).strip()))
+    db.set_setting("watch", cleaned)
+    db.set_setting("threshold", body.threshold)
+    return {"watch": cleaned, "threshold": body.threshold}
+
+
+@app.get("/api/backups")
+def backups_list():
+    return backup.list_backups()
+
+
+@app.post("/api/backups")
+def backups_create():
+    if not pipeline.lock.acquire(blocking=False):
+        raise HTTPException(409, "采集任务运行中，请稍后再备份")
+    try:
+        return backup.create_backup(reason="manual")
+    finally:
+        pipeline.lock.release()
+
+
+@app.post("/api/backups/{name}/restore")
+def backups_restore(name: str):
+    if not pipeline.lock.acquire(blocking=False):
+        raise HTTPException(409, "采集任务运行中，请稍后再恢复备份")
+    try:
+        return backup.restore_backup(name, on_restored=clear_cache)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    finally:
+        pipeline.lock.release()
+
+
+@app.get("/api/dictionary")
+def get_dictionary():
+    return backup.dictionary()
 
 
 @app.put("/api/models/{run}/{model}")
@@ -100,7 +156,7 @@ def dashboard(
     run: int = 0,
     code: str = "",
     kind: str = "",
-    export: Literal["", "xlsx", "docx"] = "",
+    export: Literal["", "csv", "xlsx", "docx"] = "",
 ):
     try:
         v = view(sector, str(start or ""), str(end or ""), run, code, kind)
@@ -108,14 +164,20 @@ def dashboard(
         raise HTTPException(422, str(exc)) from exc
     if not export:
         return v
-    if export == "xlsx" and not v["records"]:
+    if export in ("xlsx", "csv") and not v["records"]:
         raise HTTPException(422, "明细筛选没有匹配记录")
+    filename = f"research-{v['info']['id']}-{v['meta'][0]['code']}.{export}"
+    if export == "csv":
+        return Response(
+            csv_bytes(v),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
     fn, typ = (
         (workbook, "spreadsheetml.sheet")
         if export == "xlsx"
         else (report, "wordprocessingml.document")
     )
-    filename = f"research-{v['info']['id']}-{v['meta'][0]['code']}.{export}"
     return Response(
         fn(v),
         media_type="application/vnd.openxmlformats-officedocument." + typ,

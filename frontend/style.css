@@ -280,6 +280,27 @@ footer {
 .chart.big {
   height: 335px;
 }
+.chart.compact {
+  height: 240px;
+}
+.subbtn {
+  font-size: 13px;
+  min-height: 28px;
+  padding: 4px 10px;
+  border-radius: 6px;
+}
+.subbtn.on {
+  background: #e6efff;
+  color: #124fc5;
+  border-color: #aac5f8;
+  font-weight: 600;
+}
+details summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--blue);
+  margin-top: 12px;
+}
 .legend {
   column-gap: 20px;
   row-gap: 5px;

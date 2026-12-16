@@ -87,7 +87,11 @@ def aggregate(q):
     return pd.concat(rows, ignore_index=True)
 
 
-def compare(q, codes):
+def _finite_list(series):
+    return [None if pd.isna(v) else float(v) for v in series]
+
+
+def compare(q, codes, history=None):
     """Use common endpoints and identical consecutive sessions for volatility."""
     full = q.pivot(index="day", columns="code", values="adj").reindex(columns=codes)
     common = full.dropna()
@@ -97,22 +101,72 @@ def compare(q, codes):
     nav = p / p.iloc[0] * 100
     draw = (1 - nav / nav.cummax()) * 100
     ret = p.pct_change(fill_method=None).dropna()
-    daily_vol = ret.reindex(p.index).rolling(30).std() * SCALE * 100
+    if "vol30" in q.columns:
+        vol_wide = (
+            q.pivot(index="day", columns="code", values="vol30")
+            .reindex(index=p.index, columns=codes)
+            * 100
+        )
+    else:
+        vol_wide = ret.reindex(p.index).rolling(30).std() * SCALE * 100
+
+    src = history if history is not None else q
+    hist_wide = src.pivot(index="day", columns="code", values="adj").reindex(
+        columns=codes
+    )
+    end_day = p.index[-1]
+    month_floor = end_day[:7] + "-01"
+    yoy_target = (pd.Timestamp(end_day) - pd.DateOffset(years=1)).strftime("%Y-%m-%d")
+    yoy_floor = (
+        pd.Timestamp(end_day) - pd.DateOffset(years=1) - pd.Timedelta(days=31)
+    ).strftime("%Y-%m-%d")
+
+    etf_code = codes[0]
+    etf_hist = hist_wide[etf_code].dropna().sort_index()
+    etf_base = p[etf_code].iloc[0]
+    ma = {
+        "ma7": _finite_list(
+            (etf_hist.rolling(7).mean() / etf_base * 100).reindex(p.index)
+        ),
+        "ma30": _finite_list(
+            (etf_hist.rolling(30).mean() / etf_base * 100).reindex(p.index)
+        ),
+    }
+
     measures = []
     for code in codes:
         sub = q[q.code == code]
         missing = int(p[code].isna().sum())
+        series = hist_wide[code].dropna().sort_index()
+        series = series[series.index <= end_day]
+        end_val = series.loc[end_day] if end_day in series.index else np.nan
+        prev_month = series[series.index < month_floor]
+        mom = (
+            float((end_val / prev_month.iloc[-1] - 1) * 100)
+            if pd.notna(end_val) and not prev_month.empty
+            else None
+        )
+        yoy_candidates = series[(series.index <= yoy_target) & (series.index >= yoy_floor)]
+        yoy = (
+            float((end_val / yoy_candidates.iloc[-1] - 1) * 100)
+            if pd.notna(end_val) and not yoy_candidates.empty
+            else None
+        )
         measures.append(
             dict(
                 code=code,
                 name=sub.name.iloc[0],
                 kind=sub.kind.iloc[0],
-                gain=nav[code].iloc[-1] - 100,
-                vol=ret[code].std() * SCALE * 100,
-                draw=None if missing else draw[code].max(),
+                gain=float(nav[code].iloc[-1] - 100),
+                vol=float(ret[code].std() * SCALE * 100),
+                draw=None if missing else float(draw[code].max()),
                 missing=missing,
-                last=sub[sub.day == p.index[-1]].price.iloc[0],
-                daily=sub[sub.day == p.index[-1]].ret.iloc[0] * 100,
+                last=float(sub[sub.day == end_day].price.iloc[0]),
+                daily=float(sub[sub.day == end_day].ret.iloc[0] * 100)
+                if pd.notna(sub[sub.day == end_day].ret.iloc[0])
+                else None,
+                mom=mom,
+                yoy=yoy,
             )
         )
     trends = {}
@@ -128,9 +182,10 @@ def compare(q, codes):
         common=len(common),
         pairs=len(ret),
         days=list(p.index),
-        nav=nav.to_dict("list"),
-        draw=draw.to_dict("list"),
-        vol=daily_vol.to_dict("list"),
+        nav={code: _finite_list(nav[code]) for code in codes},
+        draw={code: _finite_list(draw[code]) for code in codes},
+        vol={code: _finite_list(vol_wide[code]) for code in codes},
+        ma=ma,
         **trends,
     )
 
@@ -153,8 +208,35 @@ def backtest(q, stocks, etf):
         if holdings is None or day in month_ends:
             holdings = equity / len(stocks) / current
 
+    etf_path = (wide[etf] / wide[etf].iloc[0] * 100).tolist()
+    b_series = pd.Series(path)
+    e_series = pd.Series(etf_path)
+    b_ret = b_series.pct_change().dropna()
+    e_ret = e_series.pct_change().dropna()
+    steps = max(len(b_ret), 1)
+    b_vol = float(b_ret.std() * SCALE * 100) if len(b_ret) > 1 else None
+    e_vol = float(e_ret.std() * SCALE * 100) if len(e_ret) > 1 else None
+    b_ann = ((path[-1] / 100.0) ** (252 / steps) - 1) * 100
+    e_ann = ((etf_path[-1] / 100.0) ** (252 / steps) - 1) * 100
+    b_draw = float(((1 - b_series / b_series.cummax()) * 100).max())
+    e_draw = float(((1 - e_series / e_series.cummax()) * 100).max())
+    b_gain = float(path[-1] - 100.0)
+    e_gain = float(etf_path[-1] - 100.0)
+    summary = dict(
+        days=len(wide),
+        basket_gain=b_gain,
+        etf_gain=e_gain,
+        excess=b_gain - e_gain,
+        basket_vol=b_vol,
+        etf_vol=e_vol,
+        basket_draw=b_draw,
+        etf_draw=e_draw,
+        basket_ratio=float(b_ann / b_vol) if b_vol and b_vol > 0 else None,
+        etf_ratio=float(e_ann / e_vol) if e_vol and e_vol > 0 else None,
+    )
     return dict(
         day=list(wide.index),
         basket=path,
-        etf=(wide[etf] / wide[etf].iloc[0] * 100).tolist(),
+        etf=etf_path,
+        summary=summary,
     )

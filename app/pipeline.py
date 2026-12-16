@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 import sklearn
 
-from . import db, source
+from . import backup, db, source
 from .analysis import aggregate, prepare
 from .learning import train
 from .replay import replay
@@ -31,7 +31,7 @@ def publish(raw, mode, trees=48):
         .to_csv(index=False, float_format="%.9g")
     )
     config = {
-        "schema": 1,
+        "schema": 2,
         "seed": 42,
         "trees": trees,
         "pandas": pd.__version__,
@@ -71,6 +71,9 @@ def publish(raw, mode, trees=48):
                 "INSERT INTO model_runs(run,model,settings,scores) VALUES(?,?,?,?)",
                 (run, name, encode(info), encode(value)),
             )
+    from . import views
+
+    views.clear_cache()
     return run
 
 
@@ -96,6 +99,21 @@ def run_job(job, mode, end, trees):
             run,
             job,
         )
+        try:
+            b = backup.create_backup(reason="auto")
+            db.execute(
+                "INSERT INTO events VALUES(?,?,?)",
+                job,
+                db.stamp(),
+                f"已自动备份 {b['name']}",
+            )
+        except Exception as b_exc:
+            db.execute(
+                "INSERT INTO events VALUES(?,?,?)",
+                job,
+                db.stamp(),
+                f"自动备份跳过：{type(b_exc).__name__} {b_exc}"[:200],
+            )
     except Exception as exc:
         traceback.print_exc()
         db.execute(

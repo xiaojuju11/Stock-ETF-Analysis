@@ -1,5 +1,6 @@
 """SQLite repositories. A completed run is published atomically."""
 
+import json
 import os
 import sqlite3
 from contextlib import contextmanager
@@ -25,6 +26,8 @@ CREATE TABLE IF NOT EXISTS clean_quotes(
  run INTEGER, code TEXT, day TEXT, price REAL, volume REAL, adj REAL,
  source TEXT, fetched TEXT, flag TEXT, ret REAL, vol7 REAL, vol30 REAL,
  PRIMARY KEY(run,code,day));
+CREATE INDEX IF NOT EXISTS clean_day ON clean_quotes(run,day);
+CREATE INDEX IF NOT EXISTS clean_code ON clean_quotes(run,code);
 CREATE TABLE IF NOT EXISTS metrics(
  run INTEGER, sector TEXT, kind TEXT, code TEXT, year TEXT, n INTEGER,
  gain REAL, vol REAL, draw REAL, PRIMARY KEY(run,code,year));
@@ -42,9 +45,13 @@ def stamp():
     return now().isoformat(timespec="seconds")
 
 
+def db_path():
+    return Path(os.environ.get("ETF_DB", STORE / "market.db")).resolve()
+
+
 @contextmanager
 def connect():
-    path = Path(os.environ.get("ETF_DB", STORE / "market.db"))
+    path = db_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(path, timeout=30)
     con.row_factory = sqlite3.Row
@@ -69,6 +76,25 @@ def query(sql, *params):
 def execute(sql, *params):
     with connect() as con:
         return con.execute(sql, params).lastrowid
+
+
+def get_setting(key, default=None):
+    rows = query("SELECT value FROM settings WHERE key=?", key)
+    if not rows:
+        return default
+    try:
+        return json.loads(rows[0]["value"])
+    except (TypeError, ValueError):
+        return default
+
+
+def set_setting(key, value):
+    execute(
+        "INSERT INTO settings(key,value) VALUES(?,?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        key,
+        json.dumps(value, ensure_ascii=False),
+    )
 
 
 def save_frame(con, table, run, frame):

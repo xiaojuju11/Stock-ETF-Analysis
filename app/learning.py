@@ -2,7 +2,7 @@
 
 import numpy as np
 import pandas as pd
-from sklearn.ensemble import RandomForestRegressor
+from sklearn.ensemble import GradientBoostingRegressor, RandomForestRegressor
 from sklearn.linear_model import Ridge
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
@@ -10,7 +10,35 @@ from sklearn.preprocessing import StandardScaler
 from .analysis import SCALE
 
 FEATURES = ["vol5", "vol10", "vol20", "lag", "momentum", "relative_volume"]
-METHODS = ["历史基线", "岭回归", "随机森林"]
+FEATURE_LABELS = {
+    "vol5": "5日波动率",
+    "vol10": "10日波动率",
+    "vol20": "20日波动率",
+    "lag": "当日收益率",
+    "momentum": "10日动量",
+    "relative_volume": "相对成交量",
+}
+METHODS = ["历史基线", "岭回归", "随机森林", "梯度提升"]
+
+
+def extract_importance(model):
+    if model is None:
+        return []
+    estimator = model.steps[-1][1] if hasattr(model, "steps") else model
+    if hasattr(estimator, "feature_importances_"):
+        raw = np.abs(np.asarray(estimator.feature_importances_, dtype=float))
+    elif hasattr(estimator, "coef_"):
+        raw = np.abs(np.asarray(estimator.coef_, dtype=float).ravel())
+    else:
+        return []
+    total = float(raw.sum())
+    weights = (raw / total * 100.0) if total > 0 else np.zeros_like(raw)
+    items = [
+        {"feature": f, "label": FEATURE_LABELS[f], "weight": round(float(w), 2)}
+        for f, w in zip(FEATURES, weights)
+    ]
+    items.sort(key=lambda item: item["weight"], reverse=True)
+    return items
 
 
 def features(q):
@@ -80,6 +108,13 @@ def train(q, trees=48):
             random_state=42,
             n_jobs=2,
         ),
+        GradientBoostingRegressor(
+            n_estimators=trees,
+            max_depth=3,
+            min_samples_leaf=25,
+            learning_rate=0.06,
+            random_state=42,
+        ),
     ]
     scores = {}
     forecasts = []
@@ -99,6 +134,7 @@ def train(q, trees=48):
             macro_mae=float(np.mean([s["mae"] for s in detail.values()])),
             macro_rmse=float(np.mean([s["rmse"] for s in detail.values()])),
             by_code=detail,
+            importance=extract_importance(model),
         )
         forecasts.append(
             tested[["model", "code", "day", "actual", "prediction", "target_end"]]

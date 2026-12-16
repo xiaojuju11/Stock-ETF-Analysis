@@ -1,0 +1,260 @@
+"""Atomic SQLite online backup, verified restore, and live data dictionary."""
+
+import json
+import re
+import sqlite3
+import uuid
+
+from . import db, source
+
+SAFE_NAME = re.compile(r"^[A-Za-z0-9._-]+\.db$")
+
+
+def backup_dir():
+    folder = db.db_path().parent / "backups"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def _inspect(path):
+    con = sqlite3.connect(path, timeout=30)
+    try:
+        integrity = con.execute("PRAGMA integrity_check").fetchone()[0]
+        tables = {
+            r[0]
+            for r in con.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+        counts = {}
+        for table in ("runs", "raw_quotes", "clean_quotes"):
+            counts[table] = (
+                con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                if table in tables
+                else 0
+            )
+        return integrity, counts
+    finally:
+        con.close()
+
+
+def _prune(folder, keep):
+    if not keep or keep < 1:
+        return
+    files = sorted(
+        folder.glob("*.db"),
+        key=lambda p: (p.stat().st_mtime_ns, p.name),
+        reverse=True,
+    )
+    for old in files[keep:]:
+        old.unlink(missing_ok=True)
+        old.with_suffix(".json").unlink(missing_ok=True)
+
+
+def create_backup(reason="manual", keep=10):
+    folder = backup_dir()
+    src_path = db.db_path()
+    if not src_path.exists():
+        db.init()
+    stamp = source.now().strftime("%Y%m%d-%H%M%S")
+    uid = uuid.uuid4().hex[:6]
+    name = f"{src_path.stem}-{stamp}-{reason}-{uid}.db"
+    target = folder / name
+    part = folder / (name + ".part")
+    src = sqlite3.connect(src_path, timeout=30)
+    dst = sqlite3.connect(part, timeout=30)
+    try:
+        src.backup(dst)
+    finally:
+        dst.close()
+        src.close()
+    integrity, counts = _inspect(part)
+    if integrity != "ok":
+        part.unlink(missing_ok=True)
+        raise RuntimeError(f"备份完整性校验失败: {integrity}")
+    part.replace(target)
+    meta = {
+        "name": name,
+        "created": db.stamp(),
+        "reason": reason,
+        "size": target.stat().st_size,
+        "integrity": integrity,
+        **counts,
+    }
+    target.with_suffix(".json").write_text(
+        json.dumps(meta, ensure_ascii=False), encoding="utf-8"
+    )
+    _prune(folder, keep)
+    return meta
+
+
+def list_backups():
+    folder = backup_dir()
+    items = []
+    files = sorted(
+        folder.glob("*.db"),
+        key=lambda p: (p.stat().st_mtime_ns, p.name),
+        reverse=True,
+    )
+    for path in files:
+        sidecar = path.with_suffix(".json")
+        if sidecar.exists():
+            try:
+                meta = json.loads(sidecar.read_text(encoding="utf-8"))
+                meta["name"] = path.name
+                meta["size"] = path.stat().st_size
+                items.append(meta)
+                continue
+            except (OSError, ValueError):
+                pass
+        integrity, counts = _inspect(path)
+        items.append(
+            {
+                "name": path.name,
+                "created": "",
+                "reason": "unknown",
+                "size": path.stat().st_size,
+                "integrity": integrity,
+                **counts,
+            }
+        )
+    return items
+
+
+def restore_backup(name, on_restored=None):
+    if not SAFE_NAME.match(name or ""):
+        raise ValueError("无效的备份文件名")
+    folder = backup_dir()
+    source_file = (folder / name).resolve()
+    if source_file.parent != folder.resolve():
+        raise ValueError("无效的备份路径")
+    if not source_file.exists():
+        raise FileNotFoundError(f"找不到备份文件：{name}")
+    integrity, expected = _inspect(source_file)
+    if integrity != "ok":
+        raise ValueError(f"备份文件已损坏：{integrity}")
+    target_path = db.db_path()
+    if target_path.exists():
+        create_backup(reason="pre-restore", keep=20)
+    src = sqlite3.connect(source_file, timeout=30)
+    dst = sqlite3.connect(target_path, timeout=30)
+    try:
+        src.backup(dst)
+    finally:
+        dst.close()
+        src.close()
+    post_integrity, actual = _inspect(target_path)
+    if post_integrity != "ok" or actual != expected:
+        raise RuntimeError("恢复后一致性校验失败")
+    if on_restored:
+        on_restored()
+    return {
+        "name": name,
+        "restored_at": db.stamp(),
+        "integrity": post_integrity,
+        **actual,
+    }
+
+
+def dictionary():
+    return {
+        "tables": [
+            {
+                "table": "jobs",
+                "desc": "采集与建模任务调度记录",
+                "keys": "id (PK)",
+                "fields": "mode, started, finished, status, message, requested_end, run",
+            },
+            {
+                "table": "events",
+                "desc": "逐标的采集进度与异常日志",
+                "keys": "job, at",
+                "fields": "job, at, message",
+            },
+            {
+                "table": "runs",
+                "desc": "不可变分析快照元数据与去重指纹",
+                "keys": "id (PK), fingerprint (UNIQUE)",
+                "fields": "created, mode, fingerprint, quality, config, summary",
+            },
+            {
+                "table": "instruments",
+                "desc": "快照内 20 只标的 + 沪深 300 行业与跟踪映射",
+                "keys": "(run, code)",
+                "fields": "name, sector, kind, track, peer",
+            },
+            {
+                "table": "raw_quotes",
+                "desc": "原始日频行情投影，保留原价、复权价、来源与采集时间",
+                "keys": "INDEX(run, code, day)",
+                "fields": "price, volume, adj, source, fetched",
+            },
+            {
+                "table": "clean_quotes",
+                "desc": "清洗后日频行情与预计算收益率、7/30 日滚动波动率",
+                "keys": "(run, code, day)",
+                "fields": "price, volume, adj, source, fetched, flag, ret, vol7, vol30",
+            },
+            {
+                "table": "metrics",
+                "desc": "按行业/类型/标的/年份聚合的区间收益、波动与回撤",
+                "keys": "(run, code, year)",
+                "fields": "sector, kind, n, gain, vol, draw",
+            },
+            {
+                "table": "model_runs",
+                "desc": "各波动率预测模型的配置、评估误差、特征权重与启用状态",
+                "keys": "(run, model)",
+                "fields": "settings, scores, enabled",
+            },
+            {
+                "table": "forecasts",
+                "desc": "独立测试期逐标的、逐发起日的预测值与实际观测值",
+                "keys": "(run, model, code, day)",
+                "fields": "actual, prediction, target_end",
+            },
+            {
+                "table": "settings",
+                "desc": "持久化用户偏好（自选标的列表与波动预警阈值）",
+                "keys": "key (PK)",
+                "fields": "key, value (JSON)",
+            },
+        ],
+        "indicators": [
+            {
+                "name": "日收益率 (ret)",
+                "formula": "adj[t] / adj[t-1] - 1（后复权收盘价，缺口处不填零）",
+                "unit": "库内小数 / 界面百分数 (%)",
+            },
+            {
+                "name": "滚动年化波动率 (vol7 / vol30)",
+                "formula": "连续 7 或 30 个交易日日收益样本标准差 × √252",
+                "unit": "库内小数 / 界面百分数 (%)",
+            },
+            {
+                "name": "最大回撤 (draw)",
+                "formula": "max(1 - nav[t] / cummax(nav)[t])，存在交易缺口时留空",
+                "unit": "正百分数 (%)",
+            },
+            {
+                "name": "ETF 均线 (MA7 / MA30)",
+                "formula": "基于完整历史后复权价计算 7/30 日均值并按窗口起点归一化至 100",
+                "unit": "净值点位（起点=100）",
+            },
+            {
+                "name": "月环比 (MoM) / 年同比 (YoY)",
+                "formula": "期末价相对上一自然月末价变动（MoM）及相对一年前最近交易日变动（YoY）",
+                "unit": "百分数 (%)",
+            },
+            {
+                "name": "组合收益波动比",
+                "formula": "区间年化收益与年化波动率之比（无风险利率取 0，仅作同区间横向风险调整比较）",
+                "unit": "无量纲比率",
+            },
+            {
+                "name": "未来 5 日波动率标签",
+                "formula": "t+1 至 t+5 连续 5 个交易日日收益样本标准差 × √252 × 100，跨界样本剔除防泄漏",
+                "unit": "波动率百分点",
+            },
+        ],
+    }
