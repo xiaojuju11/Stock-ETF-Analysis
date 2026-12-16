@@ -76,3 +76,62 @@ def test_benchmark_missing_first_day(tmp_path, monkeypatch):
     assert bench[0] is None
     assert bench[1] == pytest.approx(100.0)
     assert bench[-1] is not None
+
+
+def test_gap_consistency_for_ma_vol30_backtest_and_aggregate():
+    raw = replay(80)
+    days = sorted(raw.day.unique())
+    gap_day = days[40]
+    # Remove one trading day from ETF 512800 (gap) and another from stock 600036
+    gapped = raw[~((raw.code == "512800") & (raw.day == gap_day))]
+    gapped = gapped[~((gapped.code == "600036") & (gapped.day == days[35]))]
+    q, _ = prepare(gapped)
+    codes = ["512800", "600036", "601398", "601939"]
+
+    res_pre = compare(q, codes, history=q)
+    # ETF MA7 must be None on gap_day and the next 6 sessions (incomplete rolling window)
+    gap_idx = res_pre["days"].index(gap_day)
+    assert res_pre["ma"]["ma7"][gap_idx] is None
+    assert res_pre["ma"]["ma7"][gap_idx + 1] is None
+
+    # Fallback vol30 path (without vol30 column) must match per-code gap semantics:
+    # stock 600036's gap at days[35] must NOT blank out unaffected 601398's vol30.
+    q_no_vol = q.drop(columns=["vol30"])
+    res_fallback = compare(q_no_vol, codes, history=q_no_vol)
+    assert res_fallback["vol"]["601398"][gap_idx] is not None
+    assert res_fallback["vol"]["601398"][gap_idx] == pytest.approx(
+        res_pre["vol"]["601398"][gap_idx]
+    )
+
+    # backtest handles completely missing constituent cleanly without KeyError
+    missing_member = q[q.code != "601939"]
+    assert backtest(missing_member, ["600036", "601398", "601939"], "512800") == {}
+
+    # aggregate is invariant to input row shuffling and handles empty frame
+    agg_sorted = aggregate(q)
+    agg_shuffled = aggregate(q.sample(frac=1, random_state=7))
+    pd.testing.assert_frame_equal(
+        agg_sorted.sort_values(["year", "code"]).reset_index(drop=True),
+        agg_shuffled.sort_values(["year", "code"]).reset_index(drop=True),
+    )
+    assert aggregate(q.iloc[0:0]).empty
+
+
+def test_market_cache_lru_eviction(tmp_path, monkeypatch):
+    from app import views
+
+    views.clear_cache()
+    monkeypatch.setattr(views, "_MAX_CACHE", 2)
+    monkeypatch.setattr(views.db, "db_path", lambda: tmp_path / "lru.db")
+    monkeypatch.setattr(
+        views.pd, "read_sql", lambda sql, con, params: pd.DataFrame(columns=["day", "code", "adj", "sector", "kind"])
+    )
+    monkeypatch.setattr(views, "seasonal", lambda frame: [])
+    views._market_bundle(None, 1)
+    views._market_bundle(None, 2)
+    # Touch run 1 so run 2 becomes LRU
+    views._market_bundle(None, 1)
+    views._market_bundle(None, 3)
+    keys = [run_id for _, run_id in views._MARKET_CACHE.keys()]
+    assert keys == [1, 3]
+    views.clear_cache()

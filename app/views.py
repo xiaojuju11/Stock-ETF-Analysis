@@ -1,6 +1,8 @@
 """One set of filters and calculations for dashboard, workbook and report."""
 
+from collections import OrderedDict
 import json
+import threading
 
 import numpy as np
 import pandas as pd
@@ -10,18 +12,23 @@ from .analysis import backtest, compare
 from .context import cross_section, seasonal
 from .pipeline import latest
 
-_MARKET_CACHE = {}
+_MARKET_CACHE = OrderedDict()
+_CACHE_LOCK = threading.Lock()
+_MAX_CACHE = 8
 
 
 def clear_cache():
-    _MARKET_CACHE.clear()
+    with _CACHE_LOCK:
+        _MARKET_CACHE.clear()
 
 
 def _market_bundle(con, run):
     key = (str(db.db_path()), run)
-    cached = _MARKET_CACHE.get(key)
-    if cached is not None:
-        return cached
+    with _CACHE_LOCK:
+        cached = _MARKET_CACHE.get(key)
+        if cached is not None:
+            _MARKET_CACHE.move_to_end(key)
+            return cached
     market = pd.read_sql(
         """SELECT c.day,c.code,c.adj,i.sector,i.kind FROM clean_quotes c
         JOIN instruments i ON c.run=i.run AND c.code=i.code
@@ -30,9 +37,11 @@ def _market_bundle(con, run):
         params=(run,),
     )
     bundle = {"market": market, "seasons": seasonal(market)}
-    if len(_MARKET_CACHE) > 8:
-        _MARKET_CACHE.clear()
-    _MARKET_CACHE[key] = bundle
+    with _CACHE_LOCK:
+        _MARKET_CACHE[key] = bundle
+        _MARKET_CACHE.move_to_end(key)
+        while len(_MARKET_CACHE) > _MAX_CACHE:
+            _MARKET_CACHE.popitem(last=False)
     return bundle
 
 

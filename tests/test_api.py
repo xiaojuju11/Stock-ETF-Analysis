@@ -1,11 +1,13 @@
 import csv
+import socket
 from io import BytesIO, StringIO
 
 from docx import Document
 from fastapi.testclient import TestClient
 from openpyxl import load_workbook
 
-from app import db, pipeline
+import launch
+from app import backup, db, exports, pipeline
 from app.main import app
 from app.replay import replay
 
@@ -83,3 +85,86 @@ def test_dashboard_exports_and_apis(tmp_path, monkeypatch):
         # Data dictionary
         dic = c.get("/api/dictionary").json()
         assert len(dic["tables"]) == 10 and len(dic["indicators"]) >= 5
+
+        # Empty start/end strings accepted (historical snapshot open regression)
+        res_empty_dates = c.get(
+            "/api/view", params=dict(run=1, sector="白酒", start="", end="")
+        )
+        assert res_empty_dates.status_code == 200
+        assert (
+            c.get("/api/view", params=dict(run=1, sector="白酒", start="bad-date"))
+            .status_code
+            == 422
+        )
+
+        # Corrupted backup returns HTTP 400
+        corrupt_path = backup.backup_dir() / "corrupt.db"
+        corrupt_path.write_bytes(b"corrupted-content")
+        assert c.post("/api/backups/corrupt.db/restore").status_code == 400
+        assert c.post("/api/backups/.hidden.db/restore").status_code == 400
+
+        # Lock contention returns HTTP 409 on mutating endpoints
+        assert pipeline.lock.acquire(blocking=False)
+        try:
+            assert c.post("/api/backups").status_code == 409
+            assert c.post(f"/api/backups/{created['name']}/restore").status_code == 409
+            assert (
+                c.put("/api/settings", json={"watch": [], "threshold": 20}).status_code
+                == 409
+            )
+            assert (
+                c.put("/api/models/1/岭回归", json={"enabled": True}).status_code == 409
+            )
+        finally:
+            pipeline.lock.release()
+
+
+def test_empty_export_guards_and_launcher_port_probe(tmp_path, monkeypatch):
+    monkeypatch.setenv("ETF_DB", str(tmp_path / "empty_export.db"))
+    monkeypatch.setenv("ETF_MODE", "manual")
+    empty_view = {
+        "info": {
+            "id": 1,
+            "mode": "demo",
+            "created": "2026-01-01",
+            "fingerprint": "fp",
+            "quality": {
+                "input": 0,
+                "clean": 0,
+                "duplicates": 0,
+                "invalid": 0,
+                "conflict": 0,
+            },
+            "summary": {"test_start": "2026-01-01", "test_end": "2026-01-02"},
+        },
+        "sector": "银行",
+        "meta": [],
+        "requested": ["2026-01-01", "2026-01-02"],
+        "filter_code": "",
+        "filter_kind": "",
+        "comparison": {"days": [], "metrics": [], "nav": {}, "draw": {}},
+        "findings": [],
+        "cross": None,
+        "seasons": [],
+        "models": [],
+        "predictions": [],
+        "basket": {},
+        "records": [],
+    }
+    # Direct export helpers must not crash with IndexError on empty days/findings
+    assert len(exports.workbook(empty_view)) > 0
+    assert len(exports.report(empty_view)) > 0
+
+    # API rejects empty csv/xlsx/docx exports with 422
+    monkeypatch.setattr("app.main.view", lambda *args, **kwargs: empty_view)
+    with TestClient(app) as c:
+        for fmt in ("csv", "xlsx", "docx"):
+            assert c.get("/api/view", params={"export": fmt}).status_code == 422
+
+    # Launcher port probe detects occupied port
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as srv:
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        port = srv.getsockname()[1]
+        assert launch.port_in_use(port) is True
+        assert launch.ready(f"http://127.0.0.1:{port}") is False

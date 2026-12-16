@@ -12,6 +12,8 @@ DDL = """
 CREATE TABLE IF NOT EXISTS jobs(
  id INTEGER PRIMARY KEY, mode TEXT, started TEXT, finished TEXT, status TEXT,
  message TEXT, requested_end TEXT, run INTEGER);
+CREATE INDEX IF NOT EXISTS jobs_mode_end ON jobs(mode,requested_end,status);
+CREATE INDEX IF NOT EXISTS jobs_status_id ON jobs(status,id);
 CREATE TABLE IF NOT EXISTS events(job INTEGER, at TEXT, message TEXT);
 CREATE TABLE IF NOT EXISTS runs(
  id INTEGER PRIMARY KEY, created TEXT, mode TEXT, fingerprint TEXT UNIQUE,
@@ -62,9 +64,42 @@ def connect():
         con.close()
 
 
+MIGRATIONS = {
+    "jobs": [
+        ("requested_end", "TEXT"),
+        ("run", "INTEGER"),
+    ],
+    "clean_quotes": [
+        ("flag", "TEXT"),
+        ("ret", "REAL"),
+        ("vol7", "REAL"),
+        ("vol30", "REAL"),
+    ],
+    "model_runs": [
+        ("enabled", "INTEGER DEFAULT 1"),
+    ],
+    "forecasts": [
+        ("target_end", "TEXT"),
+    ],
+}
+
+
+def _migrate(con):
+    for table, columns in MIGRATIONS.items():
+        existing = {
+            row[1] for row in con.execute(f"PRAGMA table_info({table})").fetchall()
+        }
+        if not existing:
+            continue
+        for col, definition in columns:
+            if col not in existing:
+                con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {definition}")
+
+
 def init():
     with connect() as con:
         con.execute("PRAGMA journal_mode=WAL")
+        _migrate(con)
         con.executescript(DDL)
 
 

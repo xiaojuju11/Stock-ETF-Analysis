@@ -83,10 +83,17 @@ def get_settings():
 
 @app.put("/api/settings")
 def put_settings(body: SettingsBody):
-    cleaned = list(dict.fromkeys(str(c).strip() for c in body.watch if str(c).strip()))
-    db.set_setting("watch", cleaned)
-    db.set_setting("threshold", body.threshold)
-    return {"watch": cleaned, "threshold": body.threshold}
+    if not pipeline.lock.acquire(timeout=0.2):
+        raise HTTPException(409, "采集或恢复任务运行中，请稍后再保存设置")
+    try:
+        cleaned = list(
+            dict.fromkeys(str(c).strip() for c in body.watch if str(c).strip())
+        )
+        db.set_setting("watch", cleaned)
+        db.set_setting("threshold", body.threshold)
+        return {"watch": cleaned, "threshold": body.threshold}
+    finally:
+        pipeline.lock.release()
 
 
 @app.get("/api/backups")
@@ -125,48 +132,71 @@ def get_dictionary():
 
 @app.put("/api/models/{run}/{model}")
 def toggle(run: int, model: str, body: Toggle):
-    with db.connect() as con:
-        if (
-            model == "历史基线"
-            or not con.execute(
-                "SELECT 1 FROM model_runs WHERE run=? AND model=?", (run, model)
-            ).fetchone()
-        ):
-            raise HTTPException(400, "仅可操作已注册的回归模型")
-        if (
-            not body.enabled
-            and not con.execute(
-                "SELECT 1 FROM model_runs WHERE run=? AND enabled=1 AND model NOT IN (?,?)",
-                (run, model, "历史基线"),
-            ).fetchone()
-        ):
-            raise HTTPException(409, "至少保留一个启用的回归模型")
-        con.execute(
-            "UPDATE model_runs SET enabled=? WHERE run=? AND model=?",
-            (int(body.enabled), run, model),
-        )
-    return body
+    if not pipeline.lock.acquire(timeout=0.2):
+        raise HTTPException(409, "采集或恢复任务运行中，请稍后再操作模型")
+    try:
+        with db.connect() as con:
+            if (
+                model == "历史基线"
+                or not con.execute(
+                    "SELECT 1 FROM model_runs WHERE run=? AND model=?", (run, model)
+                ).fetchone()
+            ):
+                raise HTTPException(400, "仅可操作已注册的回归模型")
+            if (
+                not body.enabled
+                and not con.execute(
+                    "SELECT 1 FROM model_runs WHERE run=? AND enabled=1 AND model NOT IN (?,?)",
+                    (run, model, "历史基线"),
+                ).fetchone()
+            ):
+                raise HTTPException(409, "至少保留一个启用的回归模型")
+            con.execute(
+                "UPDATE model_runs SET enabled=? WHERE run=? AND model=?",
+                (int(body.enabled), run, model),
+            )
+        return body
+    finally:
+        pipeline.lock.release()
+
+
+def _parse_date(value: str, label: str) -> str:
+    text = (value or "").strip()
+    if not text:
+        return ""
+    try:
+        return date.fromisoformat(text).isoformat()
+    except ValueError as exc:
+        raise HTTPException(422, f"{label}格式应为 YYYY-MM-DD") from exc
 
 
 @app.get("/api/view")
 def dashboard(
     sector: str = "银行",
-    start: date | None = None,
-    end: date | None = None,
+    start: str = "",
+    end: str = "",
     run: int = 0,
     code: str = "",
     kind: str = "",
     export: Literal["", "csv", "xlsx", "docx"] = "",
 ):
+    start_day = _parse_date(start, "开始日期")
+    end_day = _parse_date(end, "结束日期")
     try:
-        v = view(sector, str(start or ""), str(end or ""), run, code, kind)
+        v = view(sector, start_day, end_day, run, code, kind)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     if not export:
         return v
-    if export in ("xlsx", "csv") and not v["records"]:
+    comp = v.get("comparison") or {}
+    if export in ("xlsx", "csv") and not v.get("records"):
         raise HTTPException(422, "明细筛选没有匹配记录")
-    filename = f"research-{v['info']['id']}-{v['meta'][0]['code']}.{export}"
+    if export == "docx" and (
+        not v.get("records") or not comp.get("days") or not comp.get("metrics")
+    ):
+        raise HTTPException(422, "当前筛选区间没有可导出的分析结果")
+    lead_code = (v.get("meta") or [{}])[0].get("code", "export")
+    filename = f"research-{v['info']['id']}-{lead_code}.{export}"
     if export == "csv":
         return Response(
             csv_bytes(v),

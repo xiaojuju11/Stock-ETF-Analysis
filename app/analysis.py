@@ -67,6 +67,11 @@ def prepare(raw):
 
 
 def aggregate(q):
+    if q.empty:
+        return pd.DataFrame(
+            columns=["sector", "kind", "code", "n", "gain", "draw", "vol", "year"]
+        )
+    q = q.sort_values(["code", "day"])
     rows = []
     for year, block in [("全部", q), *q.groupby(q.day.str[:4])]:
         g = block.groupby(["sector", "kind", "code"])
@@ -100,7 +105,14 @@ def compare(q, codes, history=None):
     p = full.loc[common.index[0] : common.index[-1]]
     nav = p / p.iloc[0] * 100
     draw = (1 - nav / nav.cummax()) * 100
-    ret = p.pct_change(fill_method=None).dropna()
+    full_ret = p.pct_change(fill_method=None)
+    ret = full_ret.dropna()
+    src = history if history is not None else q
+    hist_wide = (
+        src.pivot(index="day", columns="code", values="adj")
+        .reindex(columns=codes)
+        .sort_index()
+    )
     if "vol30" in q.columns:
         vol_wide = (
             q.pivot(index="day", columns="code", values="vol30")
@@ -108,21 +120,28 @@ def compare(q, codes, history=None):
             * 100
         )
     else:
-        vol_wide = ret.reindex(p.index).rolling(30).std() * SCALE * 100
+        vol_wide = (
+            hist_wide.pct_change(fill_method=None)
+            .rolling(30)
+            .std()
+            .reindex(index=p.index, columns=codes)
+            * SCALE
+            * 100
+        )
 
-    src = history if history is not None else q
-    hist_wide = src.pivot(index="day", columns="code", values="adj").reindex(
-        columns=codes
-    )
     end_day = p.index[-1]
     month_floor = end_day[:7] + "-01"
+    prev_month_floor = (
+        pd.Timestamp(month_floor) - pd.DateOffset(months=1)
+    ).strftime("%Y-%m-%d")
     yoy_target = (pd.Timestamp(end_day) - pd.DateOffset(years=1)).strftime("%Y-%m-%d")
     yoy_floor = (
         pd.Timestamp(end_day) - pd.DateOffset(years=1) - pd.Timedelta(days=31)
     ).strftime("%Y-%m-%d")
 
     etf_code = codes[0]
-    etf_hist = hist_wide[etf_code].dropna().sort_index()
+    # Keep missing trading days as NaN so incomplete rolling windows stay blank.
+    etf_hist = hist_wide[etf_code]
     etf_base = p[etf_code].iloc[0]
     ma = {
         "ma7": _finite_list(
@@ -140,7 +159,9 @@ def compare(q, codes, history=None):
         series = hist_wide[code].dropna().sort_index()
         series = series[series.index <= end_day]
         end_val = series.loc[end_day] if end_day in series.index else np.nan
-        prev_month = series[series.index < month_floor]
+        prev_month = series[
+            (series.index < month_floor) & (series.index >= prev_month_floor)
+        ]
         mom = (
             float((end_val / prev_month.iloc[-1] - 1) * 100)
             if pd.notna(end_val) and not prev_month.empty
@@ -192,12 +213,16 @@ def compare(q, codes, history=None):
 
 def backtest(q, stocks, etf):
     """Equal-weight buy at common start, rebalance at prior month-end, gross of costs."""
-    wide = q.pivot(index="day", columns="code", values="adj")[stocks + [etf]]
-    wide = wide.dropna()
+    wide = (
+        q.pivot(index="day", columns="code", values="adj")
+        .reindex(columns=stocks + [etf])
+        .dropna()
+    )
     if len(wide) < 2:
         return {}
     equity = 100.0
-    month_ends = set(wide.groupby(wide.index.str[:7]).tail(1).index)
+    last_day = wide.index[-1]
+    month_ends = set(wide.groupby(wide.index.str[:7]).tail(1).index) - {last_day}
     holdings = None
     path = []
     for day, row in wide.iterrows():
@@ -216,8 +241,12 @@ def backtest(q, stocks, etf):
     steps = max(len(b_ret), 1)
     b_vol = float(b_ret.std() * SCALE * 100) if len(b_ret) > 1 else None
     e_vol = float(e_ret.std() * SCALE * 100) if len(e_ret) > 1 else None
-    b_ann = ((path[-1] / 100.0) ** (252 / steps) - 1) * 100
-    e_ann = ((etf_path[-1] / 100.0) ** (252 / steps) - 1) * 100
+    b_ann = ((path[-1] / 100.0) ** (252 / steps) - 1) * 100 if path[-1] > 0 else None
+    e_ann = (
+        ((etf_path[-1] / 100.0) ** (252 / steps) - 1) * 100
+        if etf_path[-1] > 0
+        else None
+    )
     b_draw = float(((1 - b_series / b_series.cummax()) * 100).max())
     e_draw = float(((1 - e_series / e_series.cummax()) * 100).max())
     b_gain = float(path[-1] - 100.0)
@@ -231,8 +260,12 @@ def backtest(q, stocks, etf):
         etf_vol=e_vol,
         basket_draw=b_draw,
         etf_draw=e_draw,
-        basket_ratio=float(b_ann / b_vol) if b_vol and b_vol > 0 else None,
-        etf_ratio=float(e_ann / e_vol) if e_vol and e_vol > 0 else None,
+        basket_ratio=(
+            float(b_ann / b_vol) if b_ann is not None and b_vol and b_vol > 0 else None
+        ),
+        etf_ratio=(
+            float(e_ann / e_vol) if e_ann is not None and e_vol and e_vol > 0 else None
+        ),
     )
     return dict(
         day=list(wide.index),

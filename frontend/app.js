@@ -14,18 +14,25 @@ const esc = (x) =>
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#39;");
-const n = (x, p = 2) =>
-  x == null
-    ? "—"
-    : Number(x).toLocaleString("en-US", {
-        minimumFractionDigits: p,
-        maximumFractionDigits: p,
-      });
-const pct = (x) => (x == null ? "—" : n(x) + "%");
-const signed = (x) =>
-  x == null
-    ? "—"
-    : `<span class="${x > 0 ? "up" : x < 0 ? "down" : ""}">${x > 0 ? "+" : ""}${pct(x)}</span>`;
+const n = (x, p = 2) => {
+  if (x == null || x === "") return "—";
+  const num = Number(x);
+  if (!Number.isFinite(num)) return "—";
+  return num.toLocaleString("en-US", {
+    minimumFractionDigits: p,
+    maximumFractionDigits: p,
+  });
+};
+const pct = (x) => {
+  const s = n(x);
+  return s === "—" ? "—" : s + "%";
+};
+const signed = (x) => {
+  const s = pct(x);
+  if (s === "—") return "—";
+  const num = Number(x);
+  return `<span class="${num > 0 ? "up" : num < 0 ? "down" : ""}">${num > 0 ? "+" : ""}${s}</span>`;
+};
 const icon =
   '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 2v13m-6-6 6 6 6-6M3 15v6h18v-6"/></svg>';
 const tag = (s, c = "") => `<span class="tag ${c}">${esc(s)}</span>`;
@@ -49,7 +56,7 @@ function options(items, chosen) {
     .join("");
 }
 function segments(items, key, current, style = "") {
-  return `<div class="segments ${style}">${items.map(([k, label]) => `<button type="button" data-${key}="${k}" class="${current == k ? "on" : ""}" aria-pressed="${current == k}">${label}</button>`).join("")}</div>`;
+  return `<div class="segments ${esc(style)}">${items.map(([k, label]) => `<button type="button" data-${key}="${esc(k)}" class="${current == k ? "on" : ""}" aria-pressed="${current == k}">${esc(label)}</button>`).join("")}</div>`;
 }
 let state,
   v,
@@ -79,12 +86,12 @@ async function syncSettings() {
   settingsLoaded = true;
   try {
     const s = await api("settings");
-    if (Array.isArray(s.watch) && (s.watch.length || !watch.size)) {
+    if (Array.isArray(s.watch)) {
       watch.clear();
       s.watch.forEach((c) => watch.add(c));
       localStorage.watch = JSON.stringify([...watch]);
     }
-    if (typeof s.threshold === "number" && s.threshold >= 1) {
+    if (typeof s.threshold === "number" && Number.isFinite(s.threshold) && s.threshold >= 1) {
       threshold = s.threshold;
       localStorage.threshold = threshold;
     }
@@ -146,14 +153,17 @@ function chooseRange(r) {
       ? q.first
       : [date.toISOString().slice(0, 10), q.first].sort().pop();
 }
-const currentFilter = () => ({
-  sector,
-  start,
-  end,
-  run,
-  code: filter.length == 6 ? filter : "",
-  kind: filter.length == 6 ? "" : filter,
-});
+const currentFilter = () => {
+  const params = {
+    sector,
+    run,
+    code: filter.length == 6 ? filter : "",
+    kind: filter.length == 6 ? "" : filter,
+  };
+  if (start) params.start = start;
+  if (end) params.end = end;
+  return params;
+};
 function toolbar() {
   const r = route(),
     jobs = r == "jobs",
@@ -179,7 +189,7 @@ function toolbar() {
   const description = jobs
     ? "采集进度、数据质量与历史快照"
     : c
-      ? `${sector}行业　 /　 ${c.days[0]} 至 ${c.days.at(-1)}　 /　 ${c.common} 个共同交易日`
+      ? `${esc(sector)}行业　 /　 ${esc(c.days[0])} 至 ${esc(c.days.at(-1))}　 /　 ${c.common} 个共同交易日`
       : "股票与行业 ETF 风险收益对比";
   const url = "/api/view?" + new URLSearchParams(currentFilter());
   $("#toolbar").innerHTML =
@@ -203,7 +213,7 @@ function toolbar() {
    "range",
    range,
  )}
- <input aria-label="开始日期" required type="date" id="start" value="${start}"> 至 <input aria-label="结束日期" required type="date" id="end" value="${end}"><button type="submit">应用</button></form></div>`);
+ <input aria-label="开始日期" required type="date" id="start" value="${esc(start)}"> 至 <input aria-label="结束日期" required type="date" id="end" value="${esc(end)}"><button type="submit">应用</button></form></div>`);
   $("#dateForm")?.addEventListener("submit", (e) => {
     e.preventDefault();
     start = $("#start").value;
@@ -227,7 +237,7 @@ function toolbar() {
     warning.push("行情已有超过 5 天未更新");
   $("#notice").innerHTML =
     warning.length && !jobs
-      ? `<div class="warnbox">${warning.join("。")} <a href="#jobs">查看数据中心 →</a></div>`
+      ? `<div class="warnbox">${warning.map(esc).join("。")} <a href="#jobs">查看数据中心 →</a></div>`
       : "";
 }
 function plot(id, lines, ylabel, extra = {}) {
@@ -283,16 +293,20 @@ function line(name, x, y, color, i = 0) {
   };
 }
 function legend(lines, id) {
-  return `<div class="legend">${lines.map((s, i) => `<button data-toggle="${i}" data-id="${id}" title="显示或隐藏曲线"><i class="line" style="--c:${s.line.color}"></i>${s.name}</button>`).join("")}</div>`;
+  return `<div class="legend">${lines.map((s, i) => `<button data-toggle="${i}" data-id="${esc(id)}" title="显示或隐藏曲线"><i class="line" style="--c:${s.line.color}"></i>${esc(s.name)}</button>`).join("")}</div>`;
 }
 function spark(y, col) {
-  const vals = y.filter((x) => x != null),
-    lo = Math.min(...vals),
-    hi = Math.max(...vals);
-  return `<svg class="spark" viewBox="0 0 96 25"><path d="${y.map((z, i) => (z == null ? "" : (i == 0 || y[i - 1] == null ? "M" : "L") + ((i * 95) / (y.length - 1)).toFixed(2) + " " + (23 - (21 * (z - lo)) / (hi - lo || 1)).toFixed(1))).join(" ")}" fill="none" stroke="${col}" stroke-width="1.5"/></svg>`;
+  if (!Array.isArray(y) || y.length < 2)
+    return '<svg class="spark" viewBox="0 0 96 25"></svg>';
+  const vals = y.filter((x) => x != null && Number.isFinite(Number(x)));
+  if (vals.length < 2) return '<svg class="spark" viewBox="0 0 96 25"></svg>';
+  const lo = Math.min(...vals),
+    hi = Math.max(...vals),
+    denom = Math.max(y.length - 1, 1);
+  return `<svg class="spark" viewBox="0 0 96 25"><path d="${y.map((z, i) => (z == null || !Number.isFinite(Number(z)) ? "" : (i == 0 || y[i - 1] == null || !Number.isFinite(Number(y[i - 1])) ? "M" : "L") + ((i * 95) / denom).toFixed(2) + " " + (23 - (21 * (z - lo)) / (hi - lo || 1)).toFixed(1))).join(" ")}" fill="none" stroke="${col}" stroke-width="1.5"/></svg>`;
 }
 function star(code) {
-  return `<button data-star="${code}" class="star ${watch.has(code) ? "saved" : ""}" aria-label="切换自选 ${code}">${watch.has(code) ? "★" : "☆"}</button>`;
+  return `<button data-star="${esc(code)}" class="star ${watch.has(code) ? "saved" : ""}" aria-label="切换自选 ${esc(code)}">${watch.has(code) ? "★" : "☆"}</button>`;
 }
 function marketContext() {
   const x = v.cross;
@@ -302,7 +316,7 @@ function marketContext() {
     !x
       ? '<p class="note">全体共同交易日不足，请扩大日期范围。</p>'
       : `
- <p class="sub">${x.first} 至 ${x.last}，20 只标的同时有价格的首尾日期，${x.observations} 组共同有效日收益。</p>
+ <p class="sub">${esc(x.first)} 至 ${esc(x.last)}，20 只标的同时有价格的首尾日期，${x.observations} 组共同有效日收益。</p>
  ${table(
    [
      "行业",
@@ -313,7 +327,7 @@ function marketContext() {
      "ETF 波动率",
    ],
    rows.map((r) => [
-     `<button class="link" data-sector="${r.sector}">${r.sector}</button>`,
+     `<button class="link" data-sector="${esc(r.sector)}">${esc(r.sector)}</button>`,
      signed(r.stock),
      signed(r.etf),
      n(r.delta),
@@ -398,8 +412,8 @@ function overview() {
      : ""
  }</div>
  </article><article class="panel"><div class="spread"><h2>区间收益排名</h2>${tag(sector + " / 4 只")}</div>
- <div class="spec">${rank.map((m) => `<div class="rank"><span><i class="dot" style="--c:${colors[ms.indexOf(m)]}"></i>${m.name}　<small>${m.code}</small></span><b class="num">${signed(m.gain)}</b><div class="track"><i style="--c:${colors[ms.indexOf(m)]};left:${(Math.min(m.gain, 0) - min) * unit}%;width:${Math.abs(m.gain) * unit}%"></i></div></div>`).join("")}</div>
- <p class="callout">${v.findings[0]}</p><p class="note">${v.findings[1]}</p></article></div>
+ <div class="spec">${rank.map((m) => `<div class="rank"><span><i class="dot" style="--c:${colors[ms.indexOf(m)]}"></i>${esc(m.name)}　<small>${esc(m.code)}</small></span><b class="num">${signed(m.gain)}</b><div class="track"><i style="--c:${colors[ms.indexOf(m)]};left:${(Math.min(m.gain, 0) - min) * unit}%;width:${Math.abs(m.gain) * unit}%"></i></div></div>`).join("")}</div>
+ <p class="callout">${esc(v.findings[0] || "")}</p><p class="note">${esc(v.findings[1] || "")}</p></article></div>
  <article class="panel"><div class="spread"><h2>风险收益对照</h2><a class="link" href="#records">查看逐日行情 →</a></div>
  ${table(
    [
@@ -415,7 +429,7 @@ function overview() {
      "缺失日",
    ],
    ms.map((m, i) => [
-     `<div class="name">${star(m.code)}<i class="dot" style="--c:${colors[i]}"></i>${m.name}<small>${m.code}</small></div>`,
+     `<div class="name">${star(m.code)}<i class="dot" style="--c:${colors[i]}"></i>${esc(m.name)}<small>${esc(m.code)}</small></div>`,
      spark(c.nav[m.code], colors[i]),
      n(m.last, i ? 2 : 3),
      signed(m.gain),
@@ -427,7 +441,7 @@ function overview() {
      m.missing,
    ]),
  )}
- <p class="note">${v.meta[0].name}跟踪${v.meta[0].track}。以 ${c.pairs} 组共同有效日收益估算波动率，回撤按正数记录。缺失交易日不填补。星标可加入自选。</p></article>
+ <p class="note">${esc(v.meta[0].name)}跟踪${esc(v.meta[0].track)}。以 ${c.pairs} 组共同有效日收益估算波动率，回撤按正数记录。缺失交易日不填补。星标可加入自选。</p></article>
  <div class="grid split"><article class="panel"><h2>风险与收益分布</h2><div class="chart" id="scatter"></div></article><article class="panel"><h2>年度收益对比</h2><p class="sub">全快照各年首尾收盘价，末年截至最新可用交易日</p><div class="chart" id="annual"></div></article></div>${marketContext()}`;
   const names = v.seasons.map((r) => r.sector);
   Plotly.newPlot(
@@ -505,7 +519,7 @@ function records() {
   if (sortAsc) list.reverse();
   const rows = list.slice((page - 1) * pageSize, page * pageSize);
   $("#content").innerHTML =
-    `<article class="panel"><div class="spread"><div><h2>日线记录　${tag(v.records.length + " 条")}</h2><p class="sub">明细筛选同步到 Excel，行业比较仍保留组内四只标的。</p></div>
+    `<article class="panel"><div class="spread"><div><h2>日线记录　${tag(v.records.length + " 条")}</h2><p class="sub">明细筛选同步到 CSV 与 Excel，行业比较仍保留组内四只标的。</p></div>
  <div class="cluster"><select id="filter" aria-label="标的筛选">${options([["", "全部标的"], ["股票", "所有个股"], ["ETF", "行业 ETF"], ...v.meta.map((m) => [m.code, m.name])], filter)}</select><button data-action="sort">${sortAsc ? "日期升序 ↑" : "日期降序 ↓"}</button></div></div>
  ${table(
    [
@@ -520,9 +534,9 @@ function records() {
      "操作",
    ],
    rows.map(([r, i]) => [
-     r.day,
-     r.name,
-     r.code,
+     esc(r.day),
+     esc(r.name),
+     esc(r.code),
      n(r.price, 3),
      n(r.adj, 3),
      n(r.volume, 0),
@@ -536,7 +550,7 @@ function records() {
 function detail(r) {
   const d = $("#detail");
   d.innerHTML =
-    `<div class="spread"><h2>${r.name}　${r.code}</h2><button data-action="close">关闭</button></div>` +
+    `<div class="spread"><h2>${esc(r.name)}　${esc(r.code)}</h2><button data-action="close">关闭</button></div>` +
     [
       ["交易日", r.day],
       ["收盘价（元）", n(r.price, 3)],
@@ -559,10 +573,13 @@ function detail(r) {
 }
 function models() {
   const s = v.info.summary,
-    enabled = v.models.slice(1).filter((m) => m.enabled);
+    enabled = v.models.slice(1).filter((m) => m.enabled),
+    fallbackModel = v.models[1]?.model || v.models[0]?.model || "";
   if (!enabled.some((m) => m.model === model))
     model =
-      enabled.find((m) => m.model === s.selected)?.model || enabled[0].model;
+      enabled.find((m) => m.model === s.selected)?.model ||
+      enabled[0]?.model ||
+      fallbackModel;
   if (!v.meta.some((m) => m.code == symbol)) symbol = v.meta[0].code;
   const rows = v.predictions.filter(
       (r) => r.code == symbol && r.model == model,
@@ -612,8 +629,8 @@ function models() {
    ["该标的测试样本", sample?.n || 0],
  ])}
  <article class="panel"><div class="spread"><h2>预测与实际走势</h2>${tag("快照 #" + v.info.id + " / " + s.trees + " 棵树")}</div>
- ${rows.length ? `${legend(lines, "forecast")}<div class="chart" id="forecast"></div><p class="sub">横轴为预测发起日，目标为之后 5 个交易日日收益的样本标准差 × √252。选中区间按发起日筛选。实际值待观测或缺失时留空。</p>` : `<p class="callout">此区间没有测试预测，测试从 ${s.test_start} 开始。<button class="link" data-range="all">查看全部</button></p>`}
- </article><article class="panel"><h2>模型评估与管理</h2><p class="sub">5 个行业的 20 只研究标的　 /　 测试期 ${s.test_start} 至 ${s.test_end}　 /　 误差单位为百分点</p>
+ ${rows.length ? `${legend(lines, "forecast")}<div class="chart" id="forecast"></div><p class="sub">横轴为预测发起日，目标为之后 5 个交易日日收益的样本标准差 × √252。选中区间按发起日筛选。实际值待观测或缺失时留空。</p>` : `<p class="callout">此区间没有测试预测，测试从 ${esc(s.test_start)} 开始。<button class="link" data-range="all">查看全部</button></p>`}
+ </article><article class="panel"><h2>模型评估与管理</h2><p class="sub">5 个行业的 20 只研究标的　 /　 测试期 ${esc(s.test_start)} 至 ${esc(s.test_end)}　 /　 误差单位为百分点</p>
  ${table(
    [
      "模型",
@@ -625,18 +642,18 @@ function models() {
      "预测选择",
    ],
    v.models.map((m, i) => [
-     m.model + (s.selected == m.model ? "　" + tag("验证优选") : ""),
+     esc(m.model) + (s.selected == m.model ? "　" + tag("验证优选") : ""),
      n(m.scores.validation.mae),
      n(m.scores.test.mae),
      n(m.scores.test.rmse),
      n(m.scores.macro_mae),
      m.scores.test.n,
      i
-       ? `<button class="link" data-model="${m.model}">${m.enabled ? "停用" : "启用"}</button>`
+       ? `<button class="link" data-model="${esc(m.model)}">${m.enabled ? "停用" : "启用"}</button>`
        : "固定基线",
    ]),
  )}
- <p class="callout">${v.findings.at(-1)}</p><p class="note">训练期 ${s.train_start} 至 ${s.train_end}，共 ${s.train_rows} 个样本。验证期 ${s.validation_start} 至 ${s.validation_end}。每个区间末尾清除标签跨界的样本。输入为过去 5、10、20 日波动率、当日收益、10 日动量与相对成交量。停用仅影响曲线选择，历史评估保留。</p>
+ <p class="callout">${esc(v.findings.at(-1) || "")}</p><p class="note">训练期 ${esc(s.train_start)} 至 ${esc(s.train_end)}，共 ${s.train_rows} 个样本。验证期 ${esc(s.validation_start)} 至 ${esc(s.validation_end)}。每个区间末尾清除标签跨界的样本。输入为过去 5、10、20 日波动率、当日收益、10 日动量与相对成交量。停用仅影响曲线选择，历史评估保留。</p>
  <button data-action="train">用当前数据源注册 ${s.trees == 48 ? 80 : 48} 棵树的版本</button></article>
  <article class="panel"><div class="spread"><h2>特征重要性（${esc(model)}）</h2>${tag("归一化权重 %")}</div>
  ${
@@ -653,8 +670,8 @@ function models() {
            .slice(-10)
            .reverse()
            .map((r) => [
-             r.day,
-             r.target_end || "未到期",
+             esc(r.day),
+             esc(r.target_end || "未到期"),
              pct(r.prediction),
              pct(r.actual),
              pct(base.find((x) => x.day == r.day)?.prediction),
@@ -710,7 +727,7 @@ function portfolio() {
     const seq = v.comparison.vol[m.code];
     seq.forEach((x, i) => {
       if (i && x != null && x >= threshold && seq[i - 1] != null && seq[i - 1] < threshold)
-        events.push([v.comparison.days[i], m.name, pct(x), pct(threshold)]);
+        events.push([esc(v.comparison.days[i]), esc(m.name), pct(x), pct(threshold)]);
     });
   }
   events.sort((a, b) => b[0].localeCompare(a[0]));
@@ -727,7 +744,7 @@ function portfolio() {
  <p class="note">同期 ETF 收益　${signed(b.etf.at(-1) - 100)}</p><p class="callout">三股等权组合相对 ETF 收益差为 ${n(b.basket.at(-1) - b.etf.at(-1))} 个百分点。</p>`
      : '<p class="note">暂无可计算的组合区间收益。</p>'
  }
- <h3 style="margin-top:20px">本行业自选</h3>${v.meta.map((m) => `<div class="spread" style="margin-top:10px"><span>${star(m.code)}${m.name}</span><small>${m.code}</small></div>`).join("")}<p class="note">星标与阈值已同步保存到数据库。已关注 ${watch.size} 只标的。</p></article></div>
+ <h3 style="margin-top:20px">本行业自选</h3>${v.meta.map((m) => `<div class="spread" style="margin-top:10px"><span>${star(m.code)}${esc(m.name)}</span><small>${esc(m.code)}</small></div>`).join("")}<p class="note">星标与阈值已同步保存到数据库。已关注 ${watch.size} 只标的。</p></article></div>
  ${
    bs
      ? `<article class="panel"><h2>回测风险收益对照</h2>${table(
@@ -741,7 +758,7 @@ function portfolio() {
              n(bs.basket_ratio),
            ],
            [
-             v.meta[0].name,
+             esc(v.meta[0].name),
              signed(bs.etf_gain),
              pct(bs.etf_vol),
              pct(bs.etf_draw),
@@ -773,7 +790,7 @@ function jobs() {
      ? table(
          ["任务时间", "模式", "状态", "结果", "快照"],
          state.jobs.map((j) => [
-           j.started.slice(0, 19).replace("T", " "),
+           esc(j.started.slice(0, 19).replace("T", " ")),
            mode(j.mode),
            tag(j.status, j.status == "完成" ? "good" : "warn"),
            esc(j.message),
@@ -796,7 +813,7 @@ function jobs() {
  <details><summary>逐标的质量统计</summary>${table(
    ["代码", "名称", "缺失日", "大幅波动"],
    Object.entries(q.by_code).map(([k, m]) => [
-     k,
+     esc(k),
      esc(state.names?.[k] || "—"),
      m.missing,
      m.large,
@@ -806,7 +823,7 @@ function jobs() {
    ["编号", "创建时间", "来源", "查看"],
    state.runs.map((r) => [
      "#" + r.id,
-     r.created,
+     esc(r.created),
      mode(r.mode),
      `<button data-run="${r.id}">打开</button>`,
    ]),
@@ -844,7 +861,7 @@ function jobs() {
  }
  <article class="panel"><h2>最近采集日志</h2>${table(
    ["时间", "任务", "事件"],
-   state.events.map((e) => [e.at, "#" + e.job, esc(e.message)]),
+   state.events.map((e) => [esc(e.at), "#" + e.job, esc(e.message)]),
  )}</article>`;
 }
 async function load() {
@@ -856,7 +873,8 @@ async function load() {
     if (id !== requestId) return;
     state = s;
     const busy = state.jobs[0]?.status == "运行中";
-    if (busy || !s.jobs.length) timer = setTimeout(load, 3000);
+    if (busy || (!s.jobs.length && s.schedule !== "manual"))
+      timer = setTimeout(load, 3000);
     if (route() == "jobs") {
       const [bList, dInfo] = await Promise.all([
         api("backups").catch(() => []),

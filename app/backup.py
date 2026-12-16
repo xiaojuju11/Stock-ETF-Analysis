@@ -7,7 +7,36 @@ import uuid
 
 from . import db, source
 
-SAFE_NAME = re.compile(r"^[A-Za-z0-9._-]+\.db$")
+SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.db$")
+
+
+def _connect_readonly(path):
+    return sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
+
+
+def _copy_sqlite(src_path, dst_path):
+    src = _connect_readonly(src_path)
+    dst = sqlite3.connect(dst_path, timeout=30)
+    try:
+        src.backup(dst)
+    finally:
+        dst.close()
+        src.close()
+
+
+def _read_reason(path):
+    sidecar = path.with_suffix(".json")
+    if sidecar.exists():
+        try:
+            meta = json.loads(sidecar.read_text(encoding="utf-8"))
+            if isinstance(meta.get("reason"), str):
+                return meta["reason"]
+        except (OSError, ValueError):
+            pass
+    for tag in ("pre-restore", "manual", "auto"):
+        if f"-{tag}-" in path.name:
+            return tag
+    return "unknown"
 
 
 def backup_dir():
@@ -17,7 +46,10 @@ def backup_dir():
 
 
 def _inspect(path):
-    con = sqlite3.connect(path, timeout=30)
+    try:
+        con = _connect_readonly(path)
+    except sqlite3.Error as exc:
+        return f"error: {exc}", {"runs": 0, "raw_quotes": 0, "clean_quotes": 0}
     try:
         integrity = con.execute("PRAGMA integrity_check").fetchone()[0]
         tables = {
@@ -34,11 +66,13 @@ def _inspect(path):
                 else 0
             )
         return integrity, counts
+    except sqlite3.Error as exc:
+        return f"error: {exc}", {"runs": 0, "raw_quotes": 0, "clean_quotes": 0}
     finally:
         con.close()
 
 
-def _prune(folder, keep):
+def _prune(folder, keep, protect=None, keep_newest=None):
     if not keep or keep < 1:
         return
     files = sorted(
@@ -46,12 +80,24 @@ def _prune(folder, keep):
         key=lambda p: (p.stat().st_mtime_ns, p.name),
         reverse=True,
     )
-    for old in files[keep:]:
+    if len(files) <= keep:
+        return
+    pinned = {name for name in (protect, keep_newest) if name}
+    kept = [p for p in files if p.name in pinned]
+    rest = [p for p in files if p.name not in pinned]
+    # Keep user manual backups ahead of auto / pre-restore backups when pruning.
+    rest_ranked = sorted(
+        rest,
+        key=lambda p: (_read_reason(p) == "manual", p.stat().st_mtime_ns, p.name),
+        reverse=True,
+    )
+    slots = max(keep - len(kept), 0)
+    for old in rest_ranked[slots:]:
         old.unlink(missing_ok=True)
         old.with_suffix(".json").unlink(missing_ok=True)
 
 
-def create_backup(reason="manual", keep=10):
+def create_backup(reason="manual", keep=10, protect=None):
     folder = backup_dir()
     src_path = db.db_path()
     if not src_path.exists():
@@ -84,7 +130,7 @@ def create_backup(reason="manual", keep=10):
     target.with_suffix(".json").write_text(
         json.dumps(meta, ensure_ascii=False), encoding="utf-8"
     )
-    _prune(folder, keep)
+    _prune(folder, keep, protect=protect, keep_newest=name)
     return meta
 
 
@@ -122,7 +168,7 @@ def list_backups():
 
 
 def restore_backup(name, on_restored=None):
-    if not SAFE_NAME.match(name or ""):
+    if not name or ".." in name or not SAFE_NAME.match(name):
         raise ValueError("无效的备份文件名")
     folder = backup_dir()
     source_file = (folder / name).resolve()
@@ -134,18 +180,28 @@ def restore_backup(name, on_restored=None):
     if integrity != "ok":
         raise ValueError(f"备份文件已损坏：{integrity}")
     target_path = db.db_path()
+    pre_meta = None
     if target_path.exists():
-        create_backup(reason="pre-restore", keep=20)
-    src = sqlite3.connect(source_file, timeout=30)
-    dst = sqlite3.connect(target_path, timeout=30)
+        pre_meta = create_backup(
+            reason="pre-restore", keep=20, protect=source_file.name
+        )
     try:
-        src.backup(dst)
-    finally:
-        dst.close()
-        src.close()
-    post_integrity, actual = _inspect(target_path)
-    if post_integrity != "ok" or actual != expected:
-        raise RuntimeError("恢复后一致性校验失败")
+        _copy_sqlite(source_file, target_path)
+        post_integrity, actual = _inspect(target_path)
+        if post_integrity != "ok" or actual != expected:
+            raise RuntimeError("恢复后一致性校验失败")
+        db.init()
+    except Exception as exc:
+        if pre_meta is not None:
+            rollback_path = folder / pre_meta["name"]
+            if rollback_path.exists():
+                try:
+                    _copy_sqlite(rollback_path, target_path)
+                except Exception as rb_exc:
+                    raise RuntimeError(
+                        f"恢复失败且自动回滚失败：{exc}（回滚异常：{rb_exc}）"
+                    ) from exc
+        raise RuntimeError(f"恢复失败，已回滚到恢复前快照：{exc}") from exc
     if on_restored:
         on_restored()
     return {

@@ -73,158 +73,181 @@ def csv_bytes(v):
 
 def workbook(v):
     book = Workbook()
-    book.remove(book.active)
+    try:
+        book.remove(book.active)
 
-    def sheet(title, head, rows):
-        ws = book.create_sheet(title)
-        ws.append(head)
-        for row in rows:
-            ws.append(row)
-        for c in ws[1]:
-            c.fill = PatternFill("solid", fgColor="163455")
-            c.font = Font(bold=True, color="FFFFFF")
-        ws.freeze_panes = "B2"
-        ws.auto_filter.ref = ws.dimensions
-        for i in range(1, len(head) + 1):
-            ws.column_dimensions[get_column_letter(i)].width = 21
-        return ws
+        def sheet(title, head, rows):
+            ws = book.create_sheet(title)
+            ws.append(head)
+            for row in rows:
+                ws.append(row)
+            for c in ws[1]:
+                c.fill = PatternFill("solid", fgColor="163455")
+                c.font = Font(bold=True, color="FFFFFF")
+            ws.freeze_panes = "B2"
+            ws.auto_filter.ref = ws.dimensions
+            for i in range(1, len(head) + 1):
+                ws.column_dimensions[get_column_letter(i)].width = 21
+            return ws
 
-    daily = sheet(
-        "行情明细",
-        RECORD_HEADERS,
-        [
-            [date.fromisoformat(r["day"])] + [r[k] for k in RECORD_COLS]
-            for r in v["records"]
-        ],
-    )
-    for row in daily.iter_rows(min_row=2, min_col=8, max_col=10):
-        for c in row:
-            c.number_format = "0.0000%"
-    comp = v["comparison"]
-    sheet(
-        "行业比较",
-        [
-            "代码",
-            "标的",
-            "区间收益 %",
-            "年化波动 %",
-            "最大回撤 %",
-            "相对 ETF 百分点",
-            "月环比 %",
-            "年同比 %",
-            "缺口",
-        ],
-        [
+        daily = sheet(
+            "行情明细",
+            RECORD_HEADERS,
             [
-                r[k]
-                for k in [
-                    "code",
-                    "name",
-                    "gain",
-                    "vol",
-                    "draw",
-                    "spread",
-                    "mom",
-                    "yoy",
-                    "missing",
-                ]
-            ]
-            for r in comp["metrics"]
-        ],
-    )
-    sheet(
-        "波动率预测",
-        ["日期", "代码", "模型", "预测 %", "实际 %", "目标结束日"],
-        [
-            [
-                r[k]
-                for k in ["day", "code", "model", "prediction", "actual", "target_end"]
-            ]
-            for r in v["predictions"]
-        ],
-    )
-    sheet(
-        "全样本评估",
-        ["模型", "测试 MAE", "测试 RMSE", "有效样本"],
-        [
-            [r["model"], *[r["scores"]["test"][k] for k in ("mae", "rmse", "n")]]
-            for r in v["models"]
-        ],
-    )
-    x = v["cross"]
-    if x:
+                [date.fromisoformat(r["day"])] + [r[k] for k in RECORD_COLS]
+                for r in v.get("records") or []
+            ],
+        )
+        for row in daily.iter_rows(min_row=2, min_col=8, max_col=10):
+            for c in row:
+                c.number_format = "0.0000%"
+        comp = v.get("comparison") or {}
+        days = comp.get("days") or []
         sheet(
-            "跨行业同窗",
+            "行业比较",
             [
-                "行业",
-                "个股中位数 %",
-                "ETF %",
-                "差额百分点",
-                "个股波动中位数 %",
-                "ETF波动 %",
-                "共同起点",
-                "共同终点",
+                "代码",
+                "标的",
+                "区间收益 %",
+                "年化波动 %",
+                "最大回撤 %",
+                "相对 ETF 百分点",
+                "月环比 %",
+                "年同比 %",
+                "缺口",
             ],
             [
                 [
-                    r[k]
-                    for k in ("sector", "stock", "etf", "delta", "stock_vol", "etf_vol")
+                    r.get(k)
+                    for k in [
+                        "code",
+                        "name",
+                        "gain",
+                        "vol",
+                        "draw",
+                        "spread",
+                        "mom",
+                        "yoy",
+                        "missing",
+                    ]
                 ]
-                + [x["first"], x["last"]]
-                for r in x["rows"]
+                for r in comp.get("metrics") or []
             ],
         )
-    sheet(
-        "ETF月度季节性",
-        ["行业", "月份", "全快照平均月收益 %", "样本数"],
-        [
-            [r["sector"], i + 1, val, r["counts"][i]]
-            for r in v["seasons"]
-            for i, val in enumerate(r["means"])
-        ],
-    )
-    info = v["info"]
-    meta = sheet(
-        "筛选与来源",
-        ["项目", "内容"],
-        [
-            ["快照", info["id"]],
-            ["类型", info["mode"]],
-            ["创建", info["created"]],
-            ["行业", v["sector"]],
-            ["请求区间", " 至 ".join(v["requested"])],
-            ["比较区间", comp["days"][0] + " 至 " + comp["days"][-1]],
-            ["明细筛选", v["filter_code"] or v["filter_kind"] or "全部"],
-            ["复权", "股票与ETF采用后复权，指数仅供参照"],
-            ["原始行数", info["quality"]["input"]],
-            ["清洗后", info["quality"]["clean"]],
-            ["数据指纹", info["fingerprint"]],
-            ["说明", "行业比较及预测使用全组，明细筛选只适用于行情明细"],
-        ],
-    )
-    meta.column_dimensions["B"].width = 80
-    return file_bytes(book)
+        sheet(
+            "波动率预测",
+            ["日期", "代码", "模型", "预测 %", "实际 %", "目标结束日"],
+            [
+                [
+                    r[k]
+                    for k in [
+                        "day",
+                        "code",
+                        "model",
+                        "prediction",
+                        "actual",
+                        "target_end",
+                    ]
+                ]
+                for r in v.get("predictions") or []
+            ],
+        )
+        sheet(
+            "全样本评估",
+            ["模型", "测试 MAE", "测试 RMSE", "有效样本"],
+            [
+                [r["model"], *[r["scores"]["test"][k] for k in ("mae", "rmse", "n")]]
+                for r in v.get("models") or []
+            ],
+        )
+        x = v.get("cross")
+        if x:
+            sheet(
+                "跨行业同窗",
+                [
+                    "行业",
+                    "个股中位数 %",
+                    "ETF %",
+                    "差额百分点",
+                    "个股波动中位数 %",
+                    "ETF波动 %",
+                    "共同起点",
+                    "共同终点",
+                ],
+                [
+                    [
+                        r[k]
+                        for k in (
+                            "sector",
+                            "stock",
+                            "etf",
+                            "delta",
+                            "stock_vol",
+                            "etf_vol",
+                        )
+                    ]
+                    + [x["first"], x["last"]]
+                    for r in x["rows"]
+                ],
+            )
+        sheet(
+            "ETF月度季节性",
+            ["行业", "月份", "全快照平均月收益 %", "样本数"],
+            [
+                [r["sector"], i + 1, val, r["counts"][i]]
+                for r in v.get("seasons") or []
+                for i, val in enumerate(r["means"])
+            ],
+        )
+        info = v["info"]
+        period_text = f"{days[0]} 至 {days[-1]}" if days else "—"
+        meta = sheet(
+            "筛选与来源",
+            ["项目", "内容"],
+            [
+                ["快照", info["id"]],
+                ["类型", info["mode"]],
+                ["创建", info["created"]],
+                ["行业", v["sector"]],
+                ["请求区间", " 至 ".join(v.get("requested") or [])],
+                ["比较区间", period_text],
+                ["明细筛选", v.get("filter_code") or v.get("filter_kind") or "全部"],
+                ["复权", "股票与ETF采用后复权，指数仅供参照"],
+                ["原始行数", info["quality"]["input"]],
+                ["清洗后", info["quality"]["clean"]],
+                ["数据指纹", info["fingerprint"]],
+                ["说明", "行业比较及预测使用全组，明细筛选只适用于行情明细"],
+            ],
+        )
+        meta.column_dimensions["B"].width = 80
+        return file_bytes(book)
+    finally:
+        book.close()
 
 
 def figure(v, kind):
-    c = v["comparison"]
+    c = v.get("comparison") or {}
     fig = Figure(figsize=(8, 3.15), layout="constrained")
     ax = fig.subplots()
-    for m, color in zip(c["metrics"], COLORS):
+    metrics = c.get("metrics") or []
+    series_map = c.get(kind) or {}
+    for m, color in zip(metrics, COLORS):
         ax.plot(
-            c[kind][m["code"]],
+            series_map.get(m["code"], []),
             label=f"{m['name']} ({m['code']})",
             color=color,
             lw=1.5,
         )
-    days = c["days"]
-    ticks = sorted({int(i * (len(days) - 1) / 4) for i in range(5)})
-    ax.set_xticks(ticks, [days[i] for i in ticks])
+    days = c.get("days") or []
+    if days:
+        ticks = sorted({int(i * (len(days) - 1) / 4) for i in range(5)})
+        ax.set_xticks(ticks, [days[i] for i in ticks])
     ax.set_title(
         "累计净值走势（起点 = 100）" if kind == "nav" else "历史回撤走势（%）",
         loc="left",
     )
-    ax.legend(ncol=4, fontsize=8, loc="upper center", bbox_to_anchor=(0.5, -0.14))
+    if metrics:
+        ax.legend(ncol=4, fontsize=8, loc="upper center", bbox_to_anchor=(0.5, -0.14))
     ax.grid(axis="y", alpha=0.25)
     out = BytesIO()
     fig.savefig(out, format="png", dpi=155)
@@ -246,20 +269,30 @@ def report(v):
         s.element.get_or_add_rPr().rFonts.set(qn("w:eastAsia"), "Microsoft YaHei")
     doc.styles["Normal"].font.size = Pt(10)
     info = v["info"]
-    c = v["comparison"]
+    c = v.get("comparison") or {}
+    days = c.get("days") or []
+    findings = v.get("findings") or []
+    meta0 = (v.get("meta") or [{}])[0]
     qs = info["quality"]
 
     def table(head, rows):
         tb = doc.add_table(rows=0, cols=len(head))
-        tb.style = "Light Shading Accent 1"
+        try:
+            tb.style = "Light Shading Accent 1"
+        except KeyError:
+            try:
+                tb.style = "Table Grid"
+            except KeyError:
+                pass
         for r in [head, *rows]:
             for cell, value in zip(tb.add_row().cells, r):
                 cell.text = str(value)
 
     doc.add_heading(v["sector"] + "个股与行业 ETF 的风险收益", 0)
     mode = "公开行情" if info["mode"] == "market" else "模拟数据，仅供流程演示"
+    period_text = f"{days[0]} 至 {days[-1]}" if days else "—"
     doc.add_paragraph(
-        f"{mode}　快照 #{info['id']}　{c['days'][0]} 至 {c['days'][-1]}　共同交易日 {c['common']} 天"
+        f"{mode}　快照 #{info['id']}　{period_text}　共同交易日 {c.get('common', 0)} 天"
     )
     doc.add_paragraph(
         "同一行业中，三只个股能否取得比行业 ETF 更高的区间收益？为此承担了多大回撤？"
@@ -270,16 +303,18 @@ def report(v):
             [
                 m["code"],
                 m["name"],
-                *[fmt(m[k]) for k in ("gain", "vol", "draw", "spread")],
+                *[fmt(m.get(k)) for k in ("gain", "vol", "draw", "spread")],
             ]
-            for m in c["metrics"]
+            for m in c.get("metrics") or []
         ],
     )
-    doc.add_paragraph(" ".join(v["findings"][:-1]))
+    lead_findings = " ".join(findings[:-1]) if len(findings) > 1 else ""
+    if lead_findings:
+        doc.add_paragraph(lead_findings)
     with PLOT_LOCK:
         doc.add_picture(figure(v, "nav"), width=Inches(6.35))
     doc.add_paragraph(
-        f"比较口径　以首个共同收盘日为 100，使用后复权价格。波动率按 {c['pairs']} 个共同有效日收益的样本标准差乘以 √252，回撤以正数表示损失。空值代表数据不足。"
+        f"比较口径　以首个共同收盘日为 100，使用后复权价格。波动率按 {c.get('pairs', 0)} 个共同有效日收益的样本标准差乘以 √252，回撤以正数表示损失。空值代表数据不足。"
     )
     doc.add_paragraph(
         "全库质量　"
@@ -303,12 +338,12 @@ def report(v):
                 fmt(m["scores"]["test"]["rmse"]),
                 m["scores"]["test"]["n"],
             ]
-            for m in v["models"]
+            for m in v.get("models") or []
         ],
     )
+    model_finding = findings[-1] if findings else "暂无模型评估结论。"
     doc.add_paragraph(
-        v["findings"][-1]
-        + " 误差单位为波动率百分点。评估覆盖五个行业，独立于行情筛选。"
+        model_finding + " 误差单位为波动率百分点。评估覆盖五个行业，独立于行情筛选。"
     )
     bs = (v.get("basket") or {}).get("summary")
     if bs:
@@ -324,7 +359,7 @@ def report(v):
                     fmt(bs["basket_ratio"]),
                 ],
                 [
-                    v["meta"][0]["name"],
+                    meta0.get("name", "行业 ETF"),
                     fmt(bs["etf_gain"]),
                     fmt(bs["etf_vol"]),
                     fmt(bs["etf_draw"]),
@@ -344,7 +379,7 @@ def report(v):
     )
     doc.add_paragraph(
         "局限　固定样本存在选择偏差。ETF 跟踪"
-        + v["meta"][0]["track"]
+        + meta0.get("track", "对应行业指数")
         + "，行业覆盖可能不同。历史比较不构成投资建议。"
     )
     return file_bytes(doc)
