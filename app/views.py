@@ -1,8 +1,8 @@
 """One set of filters and calculations for dashboard, workbook and report."""
 
-from collections import OrderedDict
 import json
 import threading
+from collections import OrderedDict
 
 import numpy as np
 import pandas as pd
@@ -152,21 +152,21 @@ def view(sector, start="", end="", run=0, code="", kind=""):
         records = records[records.kind == kind]
     records = records.sort_values(["day", "code"], ascending=[False, True])
     return safe(
-        dict(
-            info=info,
-            sector=sector,
-            meta=meta,
-            requested=[start, end],
-            filter_code=code,
-            filter_kind=kind,
-            comparison=comparison,
-            findings=findings,
-            annual=annual,
-            cross=cross_section(market, start, end),
-            seasons=bundle["seasons"],
-            models=models,
-            predictions=pred,
-            basket=backtest(q, codes[1:], codes[0]),
-            records=records.to_dict("records"),
-        )
+        {
+            "info": info,
+            "sector": sector,
+            "meta": meta,
+            "requested": [start, end],
+            "filter_code": code,
+            "filter_kind": kind,
+            "comparison": comparison,
+            "findings": findings,
+            "annual": annual,
+            "cross": cross_section(market, start, end),
+            "seasons": bundle["seasons"],
+            "models": models,
+            "predictions": pred,
+            "basket": backtest(q, codes[1:], codes[0]),
+            "records": records.to_dict("records"),
+        }
     )

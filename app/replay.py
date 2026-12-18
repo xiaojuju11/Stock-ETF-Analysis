@@ -20,15 +20,15 @@ def replay(periods=900):
         p = (1 if row.kind == "ETF" else 50) * np.exp(ret.cumsum())
         frames.append(
             pd.DataFrame(
-                dict(
-                    day=dates,
-                    price=p,
-                    volume=rng.integers(1e6, 2e7, periods),
-                    adj=p,
-                    code=row.code,
-                    source="模拟回放 / seed 42",
-                    fetched=now().isoformat(timespec="seconds"),
-                )
+                {
+                    "day": dates,
+                    "price": p,
+                    "volume": rng.integers(1e6, 2e7, periods),
+                    "adj": p,
+                    "code": row.code,
+                    "source": "模拟回放 / seed 42",
+                    "fetched": now().isoformat(timespec="seconds"),
+                }
             )
         )
     return pd.concat(frames, ignore_index=True)

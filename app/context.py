@@ -28,17 +28,17 @@ def cross_section(frame, start, end):
         stock = groups.loc[(sector, "股票")]
         etf = groups.loc[(sector, "ETF")]
         rows.append(
-            dict(
-                sector=sector,
-                stock=stock.gain,
-                etf=etf.gain,
-                delta=stock.gain - etf.gain,
-                stock_vol=stock.vol,
-                etf_vol=etf.vol,
-            )
+            {
+                "sector": sector,
+                "stock": stock.gain,
+                "etf": etf.gain,
+                "delta": stock.gain - etf.gain,
+                "stock_vol": stock.vol,
+                "etf_vol": etf.vol,
+            }
         )
     rows.sort(key=lambda r: r["delta"], reverse=True)
-    return dict(first=a, last=b, observations=len(daily), rows=rows)
+    return {"first": a, "last": b, "observations": len(daily), "rows": rows}
 
 
 def seasonal(frame):
@@ -60,10 +60,10 @@ def seasonal(frame):
             month[sector].groupby(level=0).agg(["mean", "count"]).reindex(range(1, 13))
         )
         output.append(
-            dict(
-                sector=sector,
-                means=summary["mean"].tolist(),
-                counts=summary["count"].fillna(0).astype(int).tolist(),
-            )
+            {
+                "sector": sector,
+                "means": summary["mean"].tolist(),
+                "counts": summary["count"].fillna(0).astype(int).tolist(),
+            }
         )
     return output

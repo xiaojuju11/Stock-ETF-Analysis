@@ -1,8 +1,9 @@
 """Run against a local server with a published snapshot. Requires Chrome and playwright."""
 
-from pathlib import Path
 import sys
-from playwright.sync_api import sync_playwright, expect
+from pathlib import Path
+
+from playwright.sync_api import expect, sync_playwright
 
 url = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8765"
 out = Path("output/playwright")
@@ -36,7 +37,7 @@ with sync_playwright() as pw:
     shot("context")
     p.locator("header").scroll_into_view_if_needed()
     click("新能源")
-    expect(p.locator(".heading p")).to_contain_text("新能源")
+    expect(p.locator(".heading p")).to_contain_text("新能源", timeout=12000)
     click("近3月")
     p.wait_for_selector('[data-range="3M"].on')
     click("波动率")

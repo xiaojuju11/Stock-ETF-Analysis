@@ -107,14 +107,14 @@ def run_job(job, mode, end, trees):
                 db.stamp(),
                 f"已自动备份 {b['name']}",
             )
-        except Exception as b_exc:
+        except Exception as b_exc:  # noqa: BLE001 - auto-backup failure must not fail published snapshot
             db.execute(
                 "INSERT INTO events VALUES(?,?,?)",
                 job,
                 db.stamp(),
                 f"自动备份跳过：{type(b_exc).__name__} {b_exc}"[:200],
             )
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - record any job error into jobs table before releasing lock
         traceback.print_exc()
         db.execute(
             "UPDATE jobs SET status=?,message=?,finished=? WHERE id=?",

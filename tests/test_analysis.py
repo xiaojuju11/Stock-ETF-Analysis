@@ -132,6 +132,6 @@ def test_market_cache_lru_eviction(tmp_path, monkeypatch):
     # Touch run 1 so run 2 becomes LRU
     views._market_bundle(None, 1)
     views._market_bundle(None, 3)
-    keys = [run_id for _, run_id in views._MARKET_CACHE.keys()]
+    keys = [run_id for _, run_id in views._MARKET_CACHE]
     assert keys == [1, 3]
     views.clear_cache()

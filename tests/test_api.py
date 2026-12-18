@@ -19,7 +19,7 @@ def test_dashboard_exports_and_apis(tmp_path, monkeypatch):
     with TestClient(app) as c:
         pipeline.launch("demo", False, 4)
         assert c.get("/api/state").json()["current"]["id"] == 1
-        params = dict(run=1, sector="白酒", code="000858", start="2022-02-08")
+        params = {"run": 1, "sector": "白酒", "code": "000858", "start": "2022-02-08"}
         data = c.get("/api/view", params=params).json()
         assert len(data["records"]) == 125
         assert c.get("/api/view?start=2025-01-01&end=2024-01-01").status_code == 422
@@ -88,11 +88,11 @@ def test_dashboard_exports_and_apis(tmp_path, monkeypatch):
 
         # Empty start/end strings accepted (historical snapshot open regression)
         res_empty_dates = c.get(
-            "/api/view", params=dict(run=1, sector="白酒", start="", end="")
+            "/api/view", params={"run": 1, "sector": "白酒", "start": "", "end": ""}
         )
         assert res_empty_dates.status_code == 200
         assert (
-            c.get("/api/view", params=dict(run=1, sector="白酒", start="bad-date"))
+            c.get("/api/view", params={"run": 1, "sector": "白酒", "start": "bad-date"})
             .status_code
             == 422
         )

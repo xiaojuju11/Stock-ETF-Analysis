@@ -127,7 +127,7 @@ def collect(end=None, progress=print, directory=STORE, reader=fetch):
                 frames.append(df)
                 progress(f"{row.code} {row.name} {len(df)} 行 {df.day.max()}")
                 break
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - record per-symbol fetch error and retry up to 3 attempts
                 msg = f"{row.code} {type(e).__name__} {str(e)[:90]}"
                 progress(msg)
                 if attempt == 2:

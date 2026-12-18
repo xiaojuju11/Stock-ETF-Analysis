@@ -11,7 +11,7 @@ def test_purged_splits():
     assert details["last_target"] < details["validation_start"]
     assert details["validation_target"] < details["test_start"]
     assert list(scores.keys()) == ["历史基线", "岭回归", "随机森林", "梯度提升"]
-    assert len(set(m["test"]["n"] for m in scores.values())) == 1
+    assert len({m["test"]["n"] for m in scores.values()}) == 1
     assert f[f.day == f.day.max()].actual.isna().all()
     for name in ("岭回归", "随机森林", "梯度提升"):
         imp = scores[name]["importance"]

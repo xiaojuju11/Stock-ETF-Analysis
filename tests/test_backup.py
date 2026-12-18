@@ -2,7 +2,7 @@ import sqlite3
 
 import pytest
 
-from app import backup, db, pipeline
+from app import backup, db
 from app.replay import replay
 
 

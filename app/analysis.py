@@ -174,21 +174,21 @@ def compare(q, codes, history=None):
             else None
         )
         measures.append(
-            dict(
-                code=code,
-                name=sub.name.iloc[0],
-                kind=sub.kind.iloc[0],
-                gain=float(nav[code].iloc[-1] - 100),
-                vol=float(ret[code].std() * SCALE * 100),
-                draw=None if missing else float(draw[code].max()),
-                missing=missing,
-                last=float(sub[sub.day == end_day].price.iloc[0]),
-                daily=float(sub[sub.day == end_day].ret.iloc[0] * 100)
+            {
+                "code": code,
+                "name": sub.name.iloc[0],
+                "kind": sub.kind.iloc[0],
+                "gain": float(nav[code].iloc[-1] - 100),
+                "vol": float(ret[code].std() * SCALE * 100),
+                "draw": None if missing else float(draw[code].max()),
+                "missing": missing,
+                "last": float(sub[sub.day == end_day].price.iloc[0]),
+                "daily": float(sub[sub.day == end_day].ret.iloc[0] * 100)
                 if pd.notna(sub[sub.day == end_day].ret.iloc[0])
                 else None,
-                mom=mom,
-                yoy=yoy,
-            )
+                "mom": mom,
+                "yoy": yoy,
+            }
         )
     trends = {}
     dated = nav.copy()
@@ -251,25 +251,25 @@ def backtest(q, stocks, etf):
     e_draw = float(((1 - e_series / e_series.cummax()) * 100).max())
     b_gain = float(path[-1] - 100.0)
     e_gain = float(etf_path[-1] - 100.0)
-    summary = dict(
-        days=len(wide),
-        basket_gain=b_gain,
-        etf_gain=e_gain,
-        excess=b_gain - e_gain,
-        basket_vol=b_vol,
-        etf_vol=e_vol,
-        basket_draw=b_draw,
-        etf_draw=e_draw,
-        basket_ratio=(
+    summary = {
+        "days": len(wide),
+        "basket_gain": b_gain,
+        "etf_gain": e_gain,
+        "excess": b_gain - e_gain,
+        "basket_vol": b_vol,
+        "etf_vol": e_vol,
+        "basket_draw": b_draw,
+        "etf_draw": e_draw,
+        "basket_ratio": (
             float(b_ann / b_vol) if b_ann is not None and b_vol and b_vol > 0 else None
         ),
-        etf_ratio=(
+        "etf_ratio": (
             float(e_ann / e_vol) if e_ann is not None and e_vol and e_vol > 0 else None
         ),
-    )
-    return dict(
-        day=list(wide.index),
-        basket=path,
-        etf=etf_path,
-        summary=summary,
-    )
+    }
+    return {
+        "day": list(wide.index),
+        "basket": path,
+        "etf": etf_path,
+        "summary": summary,
+    }

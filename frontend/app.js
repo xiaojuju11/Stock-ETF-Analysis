@@ -1035,6 +1035,25 @@ document.addEventListener("change", (e) => {
 });
 addEventListener("hashchange", () => {
   filter = "";
+  const r = route();
+  if (
+    r !== "jobs" &&
+    v &&
+    state &&
+    state.jobs[0]?.status !== "运行中" &&
+    v.sector === sector &&
+    v.info.id === (run || state.current?.id) &&
+    start &&
+    end &&
+    v.requested[0] === start &&
+    v.requested[1] === end &&
+    !(v.filter_code || v.filter_kind)
+  ) {
+    page = 1;
+    toolbar();
+    ({ overview, records, models, portfolio })[r]();
+    return;
+  }
   load();
 });
 load();

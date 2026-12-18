@@ -44,16 +44,16 @@ def state():
     events = db.query("SELECT * FROM events ORDER BY rowid DESC LIMIT 24")
     latest = pipeline.latest()
     mode = os.getenv("ETF_MODE", "market")
-    return dict(
-        sectors=list(GROUPS),
-        names=dict(zip(META.code, META.name)),
-        runs=runs,
-        current=snapshot(latest) if latest else None,
-        jobs=jobs,
-        events=events,
-        schedule=mode,
-        next=None if mode == "manual" else pipeline.next_run(),
-    )
+    return {
+        "sectors": list(GROUPS),
+        "names": dict(zip(META.code, META.name)),
+        "runs": runs,
+        "current": snapshot(latest) if latest else None,
+        "jobs": jobs,
+        "events": events,
+        "schedule": mode,
+        "next": None if mode == "manual" else pipeline.next_run(),
+    }
 
 
 @app.post("/api/collect/{mode}")

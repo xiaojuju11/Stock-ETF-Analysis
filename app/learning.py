@@ -64,11 +64,11 @@ def features(q):
 
 def score(group):
     delta = group.prediction - group.actual
-    return dict(
-        mae=float(delta.abs().mean()),
-        rmse=float(np.sqrt((delta**2).mean())),
-        n=len(group),
-    )
+    return {
+        "mae": float(delta.abs().mean()),
+        "rmse": float(np.sqrt((delta**2).mean())),
+        "n": len(group),
+    }
 
 
 def train(q, trees=48):
@@ -84,20 +84,20 @@ def train(q, trees=48):
         [validation.assign(split="validation"), test.assign(split="test")],
         ignore_index=True,
     )
-    details = dict(
-        train_start=train.day.min(),
-        train_end=train.day.max(),
-        last_target=train.target_end.max(),
-        validation_start=v,
-        validation_end=validation.day.max(),
-        validation_target=validation.target_end.max(),
-        test_start=t,
-        test_end=days[-1],
-        train_rows=len(train),
-        features=FEATURES,
-        seed=42,
-        trees=trees,
-    )
+    details = {
+        "train_start": train.day.min(),
+        "train_end": train.day.max(),
+        "last_target": train.target_end.max(),
+        "validation_start": v,
+        "validation_end": validation.day.max(),
+        "validation_target": validation.target_end.max(),
+        "test_start": t,
+        "test_end": days[-1],
+        "train_rows": len(train),
+        "features": FEATURES,
+        "seed": 42,
+        "trees": trees,
+    }
     models = [
         None,
         make_pipeline(StandardScaler(), Ridge(alpha=5)),
@@ -128,14 +128,14 @@ def train(q, trees=48):
         tested = results[results.split == "test"]
         observed = tested.dropna(subset=["actual"])
         detail = {code: score(part) for code, part in observed.groupby("code")}
-        scores[name] = dict(
-            validation=score(results[results.split == "validation"]),
-            test=score(observed),
-            macro_mae=float(np.mean([s["mae"] for s in detail.values()])),
-            macro_rmse=float(np.mean([s["rmse"] for s in detail.values()])),
-            by_code=detail,
-            importance=extract_importance(model),
-        )
+        scores[name] = {
+            "validation": score(results[results.split == "validation"]),
+            "test": score(observed),
+            "macro_mae": float(np.mean([s["mae"] for s in detail.values()])),
+            "macro_rmse": float(np.mean([s["rmse"] for s in detail.values()])),
+            "by_code": detail,
+            "importance": extract_importance(model),
+        }
         forecasts.append(
             tested[["model", "code", "day", "actual", "prediction", "target_end"]]
         )

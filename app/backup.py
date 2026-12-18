@@ -197,7 +197,7 @@ def restore_backup(name, on_restored=None):
             if rollback_path.exists():
                 try:
                     _copy_sqlite(rollback_path, target_path)
-                except Exception as rb_exc:
+                except Exception as rb_exc:  # noqa: BLE001 - preserve primary restore failure context
                     raise RuntimeError(
                         f"恢复失败且自动回滚失败：{exc}（回滚异常：{rb_exc}）"
                     ) from exc
