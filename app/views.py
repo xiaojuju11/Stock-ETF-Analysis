@@ -32,11 +32,14 @@ def _market_bundle(con, run):
     market = pd.read_sql(
         """SELECT c.day,c.code,c.adj,i.sector,i.kind FROM clean_quotes c
         JOIN instruments i ON c.run=i.run AND c.code=i.code
-        WHERE c.run=? AND i.kind!='指数' ORDER BY day""",
+        WHERE c.run=? ORDER BY day""",
         con,
         params=(run,),
     )
-    bundle = {"market": market, "seasons": seasonal(market)}
+    # Preserve sessions with only an index quote before selecting industries.
+    sessions = pd.Index(market.day.unique(), name="day")
+    market = market[market.kind != "指数"]
+    bundle = {"market": market, "seasons": seasonal(market), "sessions": sessions}
     with _CACHE_LOCK:
         _MARKET_CACHE[key] = bundle
         _MARKET_CACHE.move_to_end(key)
@@ -95,7 +98,8 @@ def view(sector, start="", end="", run=0, code="", kind=""):
     if q.empty:
         raise ValueError("所选范围没有交易记录")
     sector_history = market[market.code.isin(codes)]
-    comparison = compare(q, codes, history=sector_history)
+    sessions = bundle["sessions"]
+    comparison = compare(q, codes, history=sector_history, sessions=sessions)
     dates = comparison["days"]
     q = q[q.day.between(dates[0], dates[-1])]
     idx = q[q.kind == "指数"].set_index("day").adj.reindex(dates)
@@ -166,7 +170,7 @@ def view(sector, start="", end="", run=0, code="", kind=""):
             "seasons": bundle["seasons"],
             "models": models,
             "predictions": pred,
-            "basket": backtest(q, codes[1:], codes[0]),
+            "basket": backtest(q, codes[1:], codes[0], sessions=sessions),
             "records": records.to_dict("records"),
         }
     )

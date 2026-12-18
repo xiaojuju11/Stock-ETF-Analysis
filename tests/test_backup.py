@@ -133,6 +133,31 @@ def test_restore_auto_rollback_on_post_check_failure(tmp_path, monkeypatch):
     assert db.get_setting("threshold") == 42
 
 
+@pytest.mark.parametrize("case", ["empty", "other", "missing_column", "future"])
+def test_reject_incompatible_backup_before_overwrite(tmp_path, monkeypatch, case):
+    monkeypatch.setenv("ETF_DB", str(tmp_path / "market.db"))
+    db.init()
+    db.set_setting("threshold", 42)
+    path = backup.backup_dir() / "invalid.db"
+    path.touch()
+    con = sqlite3.connect(path)
+    try:
+        if case == "other":
+            con.execute("CREATE TABLE other(id INTEGER)")
+        if case in ("missing_column", "future"):
+            con.executescript(db.DDL)
+            if case == "future":
+                con.execute("PRAGMA user_version=999")
+            else:
+                con.execute("ALTER TABLE runs RENAME COLUMN quality TO unknown")
+    finally:
+        con.close()
+    with pytest.raises(ValueError):
+        backup.restore_backup(path.name)
+    assert db.get_setting("threshold") == 42
+    assert list(backup.backup_dir().glob("*.db")) == [path]
+
+
 def test_dictionary_structure():
     info = backup.dictionary()
     assert len(info["tables"]) == 10
