@@ -167,6 +167,36 @@ def list_backups():
     return items
 
 
+def _validate_schema(path):
+    # Compare against the application's DDL before touching the live database.
+    # Older snapshots may lack fields which db.init() explicitly migrates.
+    from contextlib import closing
+
+    with closing(_connect_readonly(path)) as src, closing(sqlite3.connect(":memory:")) as ref:
+        ref.executescript(db.DDL)
+        if src.execute("PRAGMA user_version").fetchone()[0] > ref.execute(
+            "PRAGMA user_version"
+        ).fetchone()[0]:
+            raise ValueError("备份数据库版本过新")
+        tables = {r[0] for r in src.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+        )}
+        for (table,) in ref.execute("SELECT name FROM sqlite_master WHERE type='table'"):
+            if table not in tables:
+                # Settings were added after the initial schema.
+                if table == "settings":
+                    continue
+                raise ValueError(f"备份缺少数据表：{table}")
+            query = f"PRAGMA table_info({table})"
+            columns = {r[1]: (r[2].upper(), r[5]) for r in src.execute(query)}
+            optional = {name for name, _ in db.MIGRATIONS.get(table, [])}
+            for _, name, kind, _, _, pk in ref.execute(query):
+                if name in optional and name not in columns:
+                    continue
+                if columns.get(name) != (kind.upper(), pk):
+                    raise ValueError(f"备份字段不兼容：{table}.{name}")
+
+
 def restore_backup(name, on_restored=None):
     if not name or ".." in name or not SAFE_NAME.match(name):
         raise ValueError("无效的备份文件名")
@@ -179,6 +209,7 @@ def restore_backup(name, on_restored=None):
     integrity, expected = _inspect(source_file)
     if integrity != "ok":
         raise ValueError(f"备份文件已损坏：{integrity}")
+    _validate_schema(source_file)
     target_path = db.db_path()
     pre_meta = None
     if target_path.exists():

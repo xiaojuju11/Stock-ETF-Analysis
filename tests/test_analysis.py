@@ -135,3 +135,31 @@ def test_market_cache_lru_eviction(tmp_path, monkeypatch):
     keys = [run_id for _, run_id in views._MARKET_CACHE]
     assert keys == [1, 3]
     views.clear_cache()
+
+
+def test_sector_wide_gap_breaks_moving_averages():
+    raw = replay(90)
+    codes = ["512800", "600036", "601398", "601939"]
+    dates = sorted(raw.day.unique())
+    q, _ = prepare(raw[~((raw.day == dates[40]) & raw.code.isin(codes))])
+    sector = q[q.code.isin(codes)]
+    result = compare(sector[sector.day >= dates[30]], codes, history=sector, sessions=dates)
+    i = result["days"].index(dates[40])
+    for n in (7, 30):
+        series = result["ma"][f"ma{n}"]
+        assert series[i:i+n] == [None] * n
+        assert series[i+n] is not None
+
+
+def test_backtest_does_not_annualize_gap_as_one_day():
+    raw = replay(10)
+    codes = ["512800", "600036", "601398", "601939"]
+    dates = sorted(raw.day.unique())
+    q, _ = prepare(raw[~((raw.day == dates[2]) & (raw.code == codes[1]))])
+    short = backtest(q[q.day <= dates[3]], codes[1:], codes[0])["summary"]
+    assert short["basket_vol"] is None and short["etf_vol"] is None
+    assert short["basket_ratio"] is None and short["etf_ratio"] is None
+    result = backtest(q, codes[1:], codes[0])["summary"]
+    assert result["etf_vol"] == pytest.approx(compare(q, codes)["metrics"][0]["vol"])
+    ann = ((1 + result["etf_gain"] / 100) ** (252 / 9) - 1) * 100
+    assert result["etf_ratio"] == pytest.approx(ann / result["etf_vol"])

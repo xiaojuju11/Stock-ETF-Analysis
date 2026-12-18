@@ -96,9 +96,14 @@ def _finite_list(series):
     return [None if pd.isna(v) else float(v) for v in series]
 
 
-def compare(q, codes, history=None):
+def compare(q, codes, history=None, sessions=None):
     """Use common endpoints and identical consecutive sessions for volatility."""
     full = q.pivot(index="day", columns="code", values="adj").reindex(columns=codes)
+    if sessions is None:
+        sessions = full.index
+    else:
+        sessions = pd.Index(sessions, name="day")
+        full = full.reindex(sessions)
     common = full.dropna()
     if len(common) < 2:
         raise ValueError("有效共同交易日不足两个，请扩大日期范围")
@@ -113,6 +118,7 @@ def compare(q, codes, history=None):
         .reindex(columns=codes)
         .sort_index()
     )
+    hist_wide = hist_wide.reindex(hist_wide.index.union(sessions))
     if "vol30" in q.columns:
         vol_wide = (
             q.pivot(index="day", columns="code", values="vol30")
@@ -211,13 +217,15 @@ def compare(q, codes, history=None):
     )
 
 
-def backtest(q, stocks, etf):
+def backtest(q, stocks, etf, sessions=None):
     """Equal-weight buy at common start, rebalance at prior month-end, gross of costs."""
-    wide = (
+    prices = (
         q.pivot(index="day", columns="code", values="adj")
         .reindex(columns=stocks + [etf])
-        .dropna()
     )
+    if sessions is not None:
+        prices = prices.reindex(sessions)
+    wide = prices.dropna()
     if len(wide) < 2:
         return {}
     equity = 100.0
@@ -236,9 +244,13 @@ def backtest(q, stocks, etf):
     etf_path = (wide[etf] / wide[etf].iloc[0] * 100).tolist()
     b_series = pd.Series(path)
     e_series = pd.Series(etf_path)
-    b_ret = b_series.pct_change().dropna()
-    e_ret = e_series.pct_change().dropna()
-    steps = max(len(b_ret), 1)
+    # Keep the common-date valuation path, but never count a multi-session
+    # move as one daily return. Annual growth uses elapsed trading sessions.
+    calendar = prices.loc[wide.index[0] : wide.index[-1]].index
+    daily = pd.DataFrame({"basket": path, "etf": etf_path}, index=wide.index)
+    daily = daily.reindex(calendar).pct_change(fill_method=None).dropna()
+    b_ret, e_ret = daily["basket"], daily["etf"]
+    steps = len(calendar) - 1
     b_vol = float(b_ret.std() * SCALE * 100) if len(b_ret) > 1 else None
     e_vol = float(e_ret.std() * SCALE * 100) if len(e_ret) > 1 else None
     b_ann = ((path[-1] / 100.0) ** (252 / steps) - 1) * 100 if path[-1] > 0 else None
