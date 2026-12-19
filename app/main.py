@@ -9,6 +9,7 @@ from typing import Literal
 
 import plotly
 from fastapi import FastAPI, HTTPException, Response
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -35,20 +36,26 @@ async def lifespan(app):
 
 
 app = FastAPI(title="同行研析", lifespan=lifespan)
+app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
 
 
 @app.get("/api/state")
 def state():
-    jobs = db.query("SELECT * FROM jobs ORDER BY id DESC LIMIT 12")
-    runs = db.query("SELECT id,created,mode FROM runs ORDER BY id DESC")
-    events = db.query("SELECT * FROM events ORDER BY rowid DESC LIMIT 24")
-    latest = pipeline.latest()
+    with db.connect() as con:
+        jobs = [dict(r) for r in con.execute("SELECT * FROM jobs ORDER BY id DESC LIMIT 12")]
+        runs = [dict(r) for r in con.execute("SELECT id,created,mode FROM runs ORDER BY id DESC")]
+        events = [dict(r) for r in con.execute("SELECT * FROM events ORDER BY rowid DESC LIMIT 24")]
+        latest_row = con.execute(
+            "SELECT run FROM jobs WHERE status='完成' ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        latest = latest_row["run"] if latest_row else None
+        current = snapshot(latest, con=con) if latest else None
     mode = os.getenv("ETF_MODE", "market")
     return {
         "sectors": list(GROUPS),
         "names": dict(zip(META.code, META.name)),
         "runs": runs,
-        "current": snapshot(latest) if latest else None,
+        "current": current,
         "jobs": jobs,
         "events": events,
         "schedule": mode,
@@ -220,6 +227,7 @@ def plotly_js():
     return FileResponse(
         Path(plotly.__file__).parent / "package_data/plotly.min.js",
         media_type="text/javascript",
+        headers={"Cache-Control": "public, max-age=86400"},
     )
 
 

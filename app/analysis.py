@@ -74,21 +74,23 @@ def aggregate(q):
     q = q.sort_values(["code", "day"])
     rows = []
     for year, block in [("全部", q), *q.groupby(q.day.str[:4])]:
-        g = block.groupby(["sector", "kind", "code"])
-        result = g.agg(
-            n=("adj", "size"), first=("adj", "first"), last=("adj", "last")
-        ).reset_index()
-        result["gain"] = result["last"] / result["first"] - 1
         cal = block.day.nunique()
-        for key, series in g:
-            code = key[-1]
+        records = []
+        for (sector, kind, code), series in block.groupby(["sector", "kind", "code"]):
             p = series.adj
-            result.loc[result.code == code, "draw"] = (
-                (1 - p / p.cummax()).max() if len(p) == cal else np.nan
+            records.append(
+                {
+                    "sector": sector,
+                    "kind": kind,
+                    "code": code,
+                    "n": len(p),
+                    "gain": p.iloc[-1] / p.iloc[0] - 1,
+                    "draw": (1 - p / p.cummax()).max() if len(p) == cal else np.nan,
+                    "vol": series.ret.iloc[1:].std() * SCALE,
+                    "year": year,
+                }
             )
-            result.loc[result.code == code, "vol"] = series.ret.iloc[1:].std() * SCALE
-        result["year"] = year
-        rows.append(result.drop(columns=["first", "last"]))
+        rows.append(pd.DataFrame(records))
     return pd.concat(rows, ignore_index=True)
 
 
@@ -231,15 +233,16 @@ def backtest(q, stocks, etf, sessions=None):
     equity = 100.0
     last_day = wide.index[-1]
     month_ends = set(wide.groupby(wide.index.str[:7]).tail(1).index) - {last_day}
+    matrix = wide[stocks].to_numpy(dtype=float)
+    n_stocks = len(stocks)
     holdings = None
     path = []
-    for day, row in wide.iterrows():
-        current = row[stocks].to_numpy()
+    for day, current in zip(wide.index, matrix):
         if holdings is not None:
             equity = float(holdings @ current)
         path.append(equity)
         if holdings is None or day in month_ends:
-            holdings = equity / len(stocks) / current
+            holdings = equity / n_stocks / current
 
     etf_path = (wide[etf] / wide[etf].iloc[0] * 100).tolist()
     b_series = pd.Series(path)

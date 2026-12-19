@@ -60,8 +60,22 @@ def safe(data):
     return data
 
 
-def snapshot(run):
-    rows = db.query("SELECT * FROM runs WHERE id=?", run or latest())
+def _rows(con, sql, *params):
+    return [dict(r) for r in con.execute(sql, params)]
+
+
+def snapshot(run, con=None):
+    if con is not None:
+        if run:
+            target = run
+        else:
+            last_row = con.execute(
+                "SELECT run FROM jobs WHERE status='完成' ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            target = last_row["run"] if last_row else None
+        rows = _rows(con, "SELECT * FROM runs WHERE id=?", target)
+    else:
+        rows = db.query("SELECT * FROM runs WHERE id=?", run or latest())
     if not rows:
         raise ValueError("没有可用快照")
     info = rows[0]
@@ -71,21 +85,24 @@ def snapshot(run):
 
 
 def view(sector, start="", end="", run=0, code="", kind=""):
-    info = snapshot(run)
-    run = info["id"]
-    meta = db.query(
-        "SELECT * FROM instruments WHERE run=? AND sector=? ORDER BY rowid", run, sector
-    )
-    if len(meta) != 4:
-        raise ValueError("请选择可用行业")
-    codes = [r["code"] for r in meta]
-    if (code and code not in codes) or kind not in ("", "ETF", "股票"):
-        raise ValueError("无效的标的筛选")
-    start = start or info["quality"]["first"]
-    end = end or info["quality"]["last"]
-    if start > end:
-        raise ValueError("开始日期不能晚于结束日期")
     with db.connect() as con:
+        info = snapshot(run, con=con)
+        run = info["id"]
+        meta = _rows(
+            con,
+            "SELECT * FROM instruments WHERE run=? AND sector=? ORDER BY rowid",
+            run,
+            sector,
+        )
+        if len(meta) != 4:
+            raise ValueError("请选择可用行业")
+        codes = [r["code"] for r in meta]
+        if (code and code not in codes) or kind not in ("", "ETF", "股票"):
+            raise ValueError("无效的标的筛选")
+        start = start or info["quality"]["first"]
+        end = end or info["quality"]["last"]
+        if start > end:
+            raise ValueError("开始日期不能晚于结束日期")
         q = pd.read_sql(
             """SELECT c.*,i.name,i.kind FROM clean_quotes c JOIN instruments i
             ON i.run=c.run AND i.code=c.code WHERE c.run=? AND (i.sector=? OR i.kind='指数')
@@ -93,14 +110,35 @@ def view(sector, start="", end="", run=0, code="", kind=""):
             con,
             params=(run, sector, start, end),
         )
+        if q.empty:
+            raise ValueError("所选范围没有交易记录")
         bundle = _market_bundle(con, run)
         market = bundle["market"]
-    if q.empty:
-        raise ValueError("所选范围没有交易记录")
-    sector_history = market[market.code.isin(codes)]
-    sessions = bundle["sessions"]
-    comparison = compare(q, codes, history=sector_history, sessions=sessions)
-    dates = comparison["days"]
+        sessions = bundle["sessions"]
+        models = _rows(
+            con,
+            "SELECT model,scores,enabled FROM model_runs WHERE run=? ORDER BY rowid",
+            run,
+        )
+        annual = _rows(
+            con,
+            "SELECT * FROM metrics WHERE run=? AND sector=? ORDER BY year,code",
+            run,
+            sector,
+        )
+        comparison = compare(
+            q, codes, history=market[market.code.isin(codes)], sessions=sessions
+        )
+        dates = comparison["days"]
+        pred = _rows(
+            con,
+            """SELECT f.* FROM forecasts f JOIN instruments i ON f.run=i.run AND f.code=i.code
+            WHERE f.run=? AND i.sector=? AND f.day BETWEEN ? AND ? ORDER BY f.day""",
+            run,
+            sector,
+            dates[0],
+            dates[-1],
+        )
     q = q[q.day.between(dates[0], dates[-1])]
     idx = q[q.kind == "指数"].set_index("day").adj.reindex(dates)
     first_valid = idx.first_valid_index()
@@ -128,26 +166,12 @@ def view(sector, start="", end="", run=0, code="", kind=""):
     if end != dates[-1] or start != dates[0]:
         findings.append(f"已按共同收盘日对齐至 {dates[0]} 至 {dates[-1]}。")
     baseline = "历史基线"
-    models = db.query(
-        "SELECT model,scores,enabled FROM model_runs WHERE run=? ORDER BY rowid", run
-    )
     for m in models:
         m["scores"] = json.loads(m["scores"])
     best = info["summary"]["selected"]
     scores = {m["model"]: m["scores"]["test"] for m in models}
     findings.append(
         f"全样本独立测试中，验证集选出的{best} MAE 为 {scores[best]['mae']:.2f} 个百分点，历史基线为 {scores[baseline]['mae']:.2f} 个百分点。"
-    )
-    pred = db.query(
-        """SELECT f.* FROM forecasts f JOIN instruments i ON f.run=i.run AND f.code=i.code
-        WHERE f.run=? AND i.sector=? AND f.day BETWEEN ? AND ? ORDER BY f.day""",
-        run,
-        sector,
-        dates[0],
-        dates[-1],
-    )
-    annual = db.query(
-        "SELECT * FROM metrics WHERE run=? AND sector=? ORDER BY year,code", run, sector
     )
     records = q[q.kind != "指数"]
     if code:

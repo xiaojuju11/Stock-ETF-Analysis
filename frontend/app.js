@@ -121,12 +121,12 @@ function toast(msg) {
 }
 async function api(url, opts) {
   const r = await fetch("/api/" + url, opts);
-  const json = await r.json();
+  const json = await r.json().catch(() => null);
   if (!r.ok)
     throw Error(
-      typeof json.detail == "string"
+      typeof json?.detail == "string"
         ? json.detail
-        : "请求失败，请检查日期与筛选条件",
+        : `请求失败（HTTP ${r.status}），请检查日期与筛选条件`,
     );
   return json;
 }
@@ -868,8 +868,7 @@ async function load() {
   clearTimeout(timer);
   const id = ++requestId;
   try {
-    await syncSettings();
-    const s = await api("state");
+    const [, s] = await Promise.all([syncSettings(), api("state")]);
     if (id !== requestId) return;
     state = s;
     const busy = state.jobs[0]?.status == "运行中";

@@ -38,30 +38,31 @@ def prices(symbol, end, adjust, via_ak=False):
 
     rows = []
     until = datetime.strptime(end, "%Y%m%d").date()
-    for year in range(int(START[:4]), until.year + 1, 2):
-        last = min(until.isoformat(), f"{year + 1}-12-31")
-        param = f"{symbol},day,{year}-01-01,{last},640,{adjust}"
-        res = requests.get(
-            "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get",
-            params={"param": param},
-            timeout=12,
-        )
-        res.raise_for_status()
-        data = res.json()["data"][symbol]
-        candles = data.get(adjust + "day", data.get("day"))
-        if not candles and rows and year == until.year and until.month == 1:
-            continue
-        if not candles:
-            raise ValueError("empty time range " + str(year))
-        rows.extend(
-            (
-                x[0],
-                float(x[2]),
-                float(x[5]) * (1 if symbol.startswith("sh688") else 100),
+    with requests.Session() as session:
+        for year in range(int(START[:4]), until.year + 1, 2):
+            last = min(until.isoformat(), f"{year + 1}-12-31")
+            param = f"{symbol},day,{year}-01-01,{last},640,{adjust}"
+            res = session.get(
+                "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get",
+                params={"param": param},
+                timeout=12,
             )
-            for x in candles
-        )
-        time.sleep(0.22)
+            res.raise_for_status()
+            data = res.json()["data"][symbol]
+            candles = data.get(adjust + "day", data.get("day"))
+            if not candles and rows and year == until.year and until.month == 1:
+                continue
+            if not candles:
+                raise ValueError("empty time range " + str(year))
+            rows.extend(
+                (
+                    x[0],
+                    float(x[2]),
+                    float(x[5]) * (1 if symbol.startswith("sh688") else 100),
+                )
+                for x in candles
+            )
+            time.sleep(0.22)
     return pd.DataFrame(rows, columns=["day", "price", "volume"])
 
 
