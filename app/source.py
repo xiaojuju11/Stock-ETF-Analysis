@@ -104,17 +104,18 @@ def fetch(code, kind, end):
         return read_pair(code, kind, end, True)
 
 
-def collect(end=None, progress=print, directory=STORE, reader=fetch):
+def collect(end=None, progress=print, directory=STORE, reader=fetch, meta=None):
     end = end or last_close()
     import os
 
+    target_meta = meta if meta is not None else META
     stage = (
         directory / ("ak" if os.getenv("MARKET_FEED") == "akshare" else "tencent") / end
     )
     stage.mkdir(exist_ok=True, parents=True)
     errors = []
     frames = []
-    for row in META.itertuples():
+    for row in target_meta.itertuples():
         path = stage / (row.code + ".csv")
         for attempt in range(3):
             try:

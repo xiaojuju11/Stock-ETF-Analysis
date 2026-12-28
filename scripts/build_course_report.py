@@ -165,17 +165,41 @@ def build():
             ["metrics", "行业/类型/标的/年份聚合指标", "(run, code, year)", "sector, kind, n, gain, vol, draw"],
             ["model_runs", "模型参数、评估得分与启用状态", "(run, model)", "settings, scores, enabled"],
             ["forecasts", "测试期逐日预测与实际观测值", "(run, model, code, day)", "actual, prediction, target_end"],
-            ["settings", "用户偏好持久化（自选与阈值）", "key (PK)", "key, value (JSON)"],
+            ["settings", "用户偏好持久化（按用户隔离）", "key (PK)", "key, value (Fernet 密文)"],
+        ],
+    )
+    doc.add_paragraph(
+        "安全认证与操作审计独立存储于 .private/<db>/accounts.db（不随行情快照回滚）："
+    )
+    add_table(
+        doc,
+        ["表名", "用途", "主键 / 索引", "关键字段"],
+        [
+            ["users", "本地账号与管理员/普通用户角色", "id (PK), username (UNIQUE)", "username, password_hash (Argon2id), role, active"],
+            ["sessions", "服务端会话令牌摘要与过期时间", "digest (PK)", "digest (SHA-256), uid, expires"],
+            ["audit_logs", "安全登录与管理操作审计日志", "id (PK)", "at, actor, role, action, target, outcome, detail"],
         ],
     )
     doc.add_heading("2.3 核心功能与选做亮点", 2)
     doc.add_paragraph(
         "系统完整实现任务书表 1 全部五项必做功能（自动采集、分表存储、CSV/Excel 筛选导出、五视图数据大屏与详情弹窗、"
-        "含中文图表的 Word 报告导出），并落地三类选做功能：① SQLite 在线热备份、自动备份与一致性校验回滚恢复；"
-        "② 48/80 棵树模型版本注册、快照切换与在线启停管理；③ 持久化自选关注、组合月度再平衡回测、波动阈值上穿预警与内置数据字典。"
+        "含中文图表的 Word 报告导出），并全部落地六类选做功能：① 用户与权限管理（首次初始化管理员、登录/改密/登出、Argon2id、admin/user 角色控制与 401/403）；"
+        "② 数据备份与恢复（采集后自动备份、每日 20:00 后定时备份、手动恢复与一致性校验自动回滚）；"
+        "③ 存储与传输加密（Fernet 字段密文、SHA-256 会话摘要、EC 自签名 TLS 证书与全站强制 HTTPS）；"
+        "④ 模型管理（在当前快照动态注册极端随机树/随机森林/梯度提升版本、记录树数量/时间/评估指标、启停与误差对比图）；"
+        "⑤ 业务功能（跨行业自选总表、组合月度再平衡回测、波动阈值预警、可检索双库数据字典）；"
+        "⑥ 其它功能（独立操作审计日志、同源快照逐行差异对比、安全与加密状态总览）。"
     )
-    add_figure(doc, "jobs_top.png", "图 2-1 数据中心自动采集任务与全库清洗质量卡片")
-    add_figure(doc, "jobs.png", "图 2-2 历史快照管理、SQLite 在线备份恢复与数据字典")
+    add_figure(doc, "01_auth_setup.png", "图 2-1 首次启动 HTTPS 初始化管理员页面")
+    add_figure(doc, "02_auth_login.png", "图 2-2 HTTPS 登录页面（TLS、Argon2id 与 Fernet 安全标识）")
+    add_figure(doc, "19_change_password.png", "图 2-3 修改登录密码弹窗（改密后注销其他会话）")
+    add_figure(doc, "14_jobs_quality.png", "图 2-4 数据中心采集任务、质量卡片与逐标的缺失明细表")
+    add_figure(doc, "16_jobs_compare_security.png", "图 2-5 历史快照、#2→#3 真实差异对比、安全加密状态与备份恢复")
+    add_figure(doc, "17_jobs_users_audit.png", "图 2-6 管理端用户权限管理与独立操作审计日志")
+    add_figure(doc, "18_jobs_dictionary.png", "图 2-7 双库可检索数据字典（关键字筛选 Fernet）")
+    add_figure(doc, "20_mobile_user_rbac.png", "图 2-8 普通用户视角 390px 窄屏适配与只读权限控制", width=3.0)
+    add_figure(doc, "21_quick_lookup.png", "图 2-9 任意 A 股 / ETF 代码快查页（600519 贵州茅台 vs 000300 沪深300）")
+    add_figure(doc, "22_industry_pool.png", "图 2-10 动态研究行业池管理（默认 5 个内置行业与自定义新增表单）")
 
     # 3 数据清洗与准备
     doc.add_heading("3 数据清洗与准备", 1)
@@ -185,6 +209,7 @@ def build():
         "在 1,199 × 21 = 25,179 个透视矩阵位置中，源数据缺中芯国际 6 天、中微公司 9 天，连同剔除的 3 条共缺 18 个位置。"
         "系统坚持缺口处不填零、不插值，单日涨跌幅超过 10% 的 51 条记录保留并标记为“大幅波动”。"
         "岭回归使用仅在训练集上拟合的 StandardScaler 标准化，前端对比图以首个共同收盘日归一化为 100。"
+        "每次采集或模拟回放后，app/pipeline.py 会同步向控制台和“最近采集日志”输出 [清洗统计]、[缺失处理]、[异常标记] 三条明细日志。"
     )
     add_table(
         doc,
@@ -195,6 +220,29 @@ def build():
             ["透视矩阵缺失位置", "15", "18", "中微公司缺 9 天、中芯国际缺 6 天、末日剔除 3 条；不填零"],
             ["单日涨跌幅 > 10% 异常值", "51", "51（保留并标注）", "中微公司 20 次、中芯国际 16 次、宁德时代 7 次等"],
         ],
+    )
+    add_figure(doc, "15_jobs_cleaning_logs.png", "图 3-1 清洗审计日志（快照 #2 与 #3 的检测总数、去重、无效删除、缺失位置及处理原则）")
+    doc.add_heading("3.1 脏数据注入与随机打乱验证实验", 2)
+    doc.add_paragraph(
+        "由于真实行情数据较为干净，为证明清洗规则真正生效，项目编写了独立只读验证脚本 scripts/verify_cleaning.py："
+        "基于真实快照 #3（25,332 行）人工挖除 2 个交易日缺口、注入 5 条精确重复、2 对主键冲突副本（双边 4 行）、"
+        "3 条非法值（负价/NaN 复权价/负成交量）、2 条未知代码与 1 次 +15% 跳升（触发次日 −13.04% 反向波动），"
+        "并将全表行序随机打乱后交由 app.analysis.prepare() 清洗。"
+    )
+    add_table(
+        doc,
+        ["脏数据类型", "注入构造", "prepare() 检出与处理结果"],
+        [
+            ["精确重复行", "复制 5 条相同记录", "去重删除 5 条"],
+            ["主键冲突行", "600036/512800 各 1 条异价副本（2 对 = 4 行）", "双边隔离 4 条（新增 2 个缺口）"],
+            ["无效数值行", "负收盘价、NaN 复权价、负成交量（各 1 条）", "无效删除 3 条"],
+            ["未知标的代码", "999998、999999（2 条）", "未知代码剔除 2 条"],
+            ["人工交易日缺口", "删除 600519 两个交易日", "缺失由 15 → 19 个（不填零留空）"],
+            ["极端单日波动", "601398 注入 +15% 跳升（共增 2 次 >10% 波动）", "异常标记由 51 → 53 条（保留不删）"],
+        ],
+    )
+    doc.add_paragraph(
+        "实测输入脏数据 25,342 行，输出保留 25,328 行，全部断言 100% 精确匹配，证实清洗流水线与行序无关、统计准确且缺失不填零。"
     )
 
     # 4 数据规整与聚合
@@ -220,9 +268,10 @@ def build():
         "（白酒组落后 8.04 个百分点）。半导体行业波动率居首（个股中位 57.85%），而银行组不仅波动最小（12.81%），"
         "且是唯一出现个股中位波动低于行业 ETF（15.60%）的板块。"
     )
-    add_figure(doc, "overview.png", "图 4-1 银行行业对比主屏（累计收益曲线、排名条与风险收益对照表）")
-    add_figure(doc, "scatter_annual.png", "图 4-2 银行行业风险收益散点分布与历年年度收益对比")
-    add_figure(doc, "context.png", "图 4-3 五行业同区间跨组对比与行业 ETF 月度季节性热力图")
+    add_figure(doc, "03_overview_bank.png", "图 4-1 银行行业对比主屏（累计收益、ETF MA7/MA30 均线、排名条与对照表）")
+    add_figure(doc, "04_overview_vol.png", "图 4-2 银行行业 30 日滚动波动率视图")
+    add_figure(doc, "05_scatter_annual.png", "图 4-3 银行行业风险收益散点分布与历年年度收益对比")
+    add_figure(doc, "06_context_season.png", "图 4-4 五行业同区间跨组对比与行业 ETF 月度季节性热力图")
 
     # 5 时间序列分析
     doc.add_heading("5 时间序列分析", 1)
@@ -248,7 +297,8 @@ def build():
             ["白酒", "−10.17%", "−8.63%", "−1.55", "17.98%", "25.66%", "−0.59", "−0.62"],
         ],
     )
-    add_figure(doc, "portfolio.png", "图 5-1 组合月度再平衡回测风险收益对照与 24% 波动阈值上穿预警")
+    add_figure(doc, "12_portfolio_backtest.png", "图 5-1 组合月度再平衡回测与风险收益对照（新能源近三月）")
+    add_figure(doc, "13_portfolio_watch_alert.png", "图 5-2 跨行业自选关注总表与 24% 波动阈值上穿预警明细")
 
     # 6 机器学习建模
     doc.add_heading("6 机器学习建模", 1)
@@ -274,8 +324,9 @@ def build():
         "“20 日波动率”在随机森林（76.01%）、梯度提升（73.13%）与岭回归（49.56%）中均居绝对主导，"
         "结合“10 日动量”（约 9%–10%），印证了中期波动聚集特征对短期风险预测的稳定支撑作用。"
     )
-    add_figure(doc, "models.png", "图 6-1 新能源宁德时代未来 5 日波动率预测曲线与历史基线对比")
-    add_figure(doc, "models_eval.png", "图 6-2 四模型评估对比表与随机森林归一化特征重要性")
+    add_figure(doc, "09_models_forecast.png", "图 6-1 新能源宁德时代未来 5 日波动率预测曲线与历史基线对比")
+    add_figure(doc, "10_models_mgmt.png", "图 6-2 模型评估与版本管理（动态注册极端随机树 v1 版本）")
+    add_figure(doc, "11_models_compare_imp.png", "图 6-3 模型误差对比柱状图与特征重要性条形图")
 
     # 7 可视化与报告导出
     doc.add_heading("7 可视化与报告导出", 1)
@@ -284,15 +335,15 @@ def build():
         "导出体系绑定当前浏览快照 ID：CSV（UTF-8 BOM，保留代码前导零）与 7 工作表 Excel 导出全部匹配页记录（不受分页限制）；"
         "Word 报告自动嵌入 Matplotlib 中文净值/回撤图以及行业比较、模型评估和组合回测三张汇总表。"
     )
-    add_figure(doc, "records.png", "图 7-1 行情明细按代码筛选与分页展示")
-    add_figure(doc, "detail.png", "图 7-2 单条行情记录弹窗（含未复权/后复权价、来源、采集时间与质量标记）")
+    add_figure(doc, "07_records_filter.png", "图 7-1 行情明细按代码筛选与分页展示（600036 招商银行）")
+    add_figure(doc, "08_record_detail.png", "图 7-2 单条行情记录弹窗（含未复权/后复权价、来源、采集时间与质量标记）")
 
     # 8 结论与展望
     doc.add_heading("8 结论与展望", 1)
     add_bullets(
         doc,
         [
-            ("已完成成果：", "建成端到端财经数据分析与预测系统，通过 20 项 pytest 单元测试与 12 项桌面/移动端 Playwright 端到端浏览器验收，实证回答了同业比较与短期波动预测两项业务问题。"),
+            ("已完成成果：", "建成端到端财经数据分析与预测系统，完整覆盖任务书表 1 全部 5 项必做与 6 类选做功能，通过 28 项 pytest 单元测试与 HTTPS 桌面/移动端 Playwright 端到端浏览器验收，实证回答了同业比较与短期波动预测两项业务问题。系统已持续增量采集至快照 #3（截至 2026-12-25），本文实证分析统一锁定快照 #2 确保图表与数据一致。"),
             ("不足与局限：", "固定代表股存在幸存者偏差；组合回测未计税费与滑点；5 日滚动预测目标存在样本重叠，高波动突发尖峰仍有低估。"),
             ("改进方向：", "后续可引入历史动态成分股、带交易成本的滚动回测，以及滚动重训与分位数区间预测。"),
         ],
@@ -317,9 +368,9 @@ def build():
     add_bullets(
         doc,
         [
-            ("环境与依赖：", "推荐 Python 3.11（已在 3.11.16 验证），核心依赖见 requirements.txt（fastapi, uvicorn, pandas, numpy, scikit-learn, matplotlib, plotly, python-docx, openpyxl, akshare, pytest）。"),
-            ("一键启动与初始化：", "仓库根目录双击或运行 .\\start.bat 自动创建 .venv 并启动 http://127.0.0.1:8765；无网环境执行 .\\start.bat --demo 在独立库 data/demo.db（端口 8766）运行模拟演示。"),
-            ("测试与验收命令：", "运行 .\\.venv\\Scripts\\python.exe -m pytest -q 与 scripts/browser_smoke.py 复核全链路。"),
+            ("环境与依赖：", "推荐 Python 3.11（已在 3.11.16 验证），核心依赖见 requirements.txt（cryptography, argon2-cffi, fastapi, uvicorn, pandas, numpy, scikit-learn, matplotlib, plotly, python-docx, openpyxl, akshare, pytest）。"),
+            ("一键启动与初始化：", "仓库根目录双击或运行 .\\start.bat 自动创建 .venv、生成本机 EC TLS 证书并启动 https://127.0.0.1:8765（首次访问信任证书后初始化管理员账号）；无网环境执行 .\\start.bat --demo 在独立库 data/demo.db（端口 8766，HTTPS）运行模拟演示。"),
+            ("测试与验收命令：", "运行 .\\.venv\\Scripts\\python.exe -m pytest -q 与 scripts/browser_smoke.py https://127.0.0.1:8765 复核全链路。"),
         ],
     )
 

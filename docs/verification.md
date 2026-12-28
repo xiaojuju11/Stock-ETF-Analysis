@@ -36,18 +36,22 @@ FastAPI 的生命周期启动定时检查线程。采集任务带有请求截止
 
 ## 可复核的接口
 
-启动后访问 [本机接口文档](http://127.0.0.1:8765/docs)。
+启动后访问 [本机接口文档](https://127.0.0.1:8765/docs)。全站仅接受 HTTPS 请求，未登录访问私有接口返回 401，普通用户访问管理员接口返回 403。
 
 | 操作 | 方法与路径 | 验收重点 |
 | --- | --- | --- |
+| 认证与账号 | GET /api/session、POST /api/setup、/api/login、/api/logout、/api/password | 首次初始化管理员、Argon2id 口令校验、`__Host-` 安全 Cookie、改密重置旧会话 |
+| 用户管理 | GET / POST /api/users、PUT /api/users/{uid} | 仅管理员可操作；区分 `admin` / `user`，停用或变更角色立即注销目标会话 |
+| 审计与安全 | GET /api/audit、GET /api/security-status | 审计日志独立存于 `accounts.db`（不随行情恢复回滚）；安全状态仅返回证书元数据与加密统计 |
 | 状态 | GET /api/state | 查看调度模式、历史快照、运行日志、行数与来源 |
-| 采集 | POST /api/collect/market 或 /api/collect/demo | 后台执行。并发任务返回 409。trees 取 48 或 80 |
+| 采集 | POST /api/collect/market 或 /api/collect/demo | 仅管理员可后台执行。并发任务返回 409。trees 取 48 或 80 |
+| 快照对比 | GET /api/compare?before=&after= | 同源两期快照逐行对比新增、删除、复权/成交量修订与一致记录 |
 | 查询 | GET /api/view | sector、start、end、run 限定比较。code、kind 限定明细。日期格式 YYYY-MM-DD |
 | 导出 | 同一查询加 `export=csv`、`xlsx` 或 `docx` | 使用固定 run。CSV（UTF-8 BOM）与 Excel 明细不受页面分页限制，报告按行业生成（含中文图表与 3 张汇总表） |
-| 模型版本 | PUT /api/models/{run}/{model} | JSON 字段 enabled 为布尔值。保留历史基线及至少一个启用的回归模型（岭回归、随机森林、梯度提升） |
-| 偏好配置 | GET / PUT /api/settings | 读写 SQLite `settings` 表中的自选列表与波动预警阈值；采集或恢复占用写锁时返回 409 |
-| 备份恢复 | GET / POST /api/backups、POST /api/backups/{name}/restore | 在线原子备份与完整性校验；恢复前自动创建 `pre-restore` 保护备份，失败自动回滚 |
-| 数据字典 | GET /api/dictionary | 返回 10 张表结构与关键指标计算口径 |
+| 模型版本 | POST /api/models/{run}、PUT /api/models/{run}/{model} | 仅管理员可操作；支持在当前快照新增极端随机树/随机森林/梯度提升版本并启停（至少保留一个回归模型） |
+| 偏好与自选 | GET / PUT /api/settings、GET /api/watchlist | 按用户隔离并以 Fernet 密文存储于 SQLite `settings` 表；`/api/watchlist` 返回跨行业自选汇总 |
+| 备份恢复 | GET / POST /api/backups、POST /api/backups/{name}/restore | 仅管理员可操作；含每次采集后自动备份与每日 20:00 定时备份，恢复前创建 `pre-restore` 保护备份并失败自动回滚 |
+| 数据字典 | GET /api/dictionary | 返回 10 张行情分析表、3 张独立安全审计表与关键指标计算口径 |
 
 ## 课程验收对照
 
@@ -62,7 +66,12 @@ FastAPI 的生命周期启动定时检查线程。采集任务带有请求截止
 | T07 数据导出 | test_api.py 检查过滤后 125 行、前导零及跨页 CSV/Excel 导出 |
 | T08 报告导出 | 自动读取 DOCX，验证两张中文图、三张汇总表（行业对比、模型评估、组合回测）。真实样例另经逐页检查 |
 | T09 失败与待观测值 | 采集样本不全时旧快照仍为最近成功结果。最后几个发起日可以预测，评估不填零 |
-| 选做 | 自选刷新保留、阈值上穿记录、每月等权回测、模型注册与切换。停用控制可选预测曲线，已算出的历史评估保留 |
+| 选做 · 用户与权限管理 | 首次初始化管理员、登录/登出/改密、`admin`/`user` 角色区分、接口 401/403 权限控制及前端界面按角色显隐 |
+| 选做 · 数据备份与恢复 | 采集后自动备份、每日 20:00 后定时备份、手动备份/恢复、`PRAGMA integrity_check` 与结构校验、失败自动回滚 |
+| 选做 · 存储与传输加密 | `settings` 表 Fernet（AES-128-CBC + HMAC-SHA256）字段加密、Argon2id 口令哈希、SHA-256 会话摘要、EC 自签名 TLS 证书与全站 HTTPS 强制校验 |
+| 选做 · 模型管理 | 支持在当前快照新增模型版本（极端随机树/随机森林/梯度提升，8–160 棵树）、记录树数量/时间/评估误差、切换与启用/停用、模型误差对比柱状图 |
+| 选做 · 业务功能 | 波动率阈值上穿预警、跨行业自选关注总表、按月再平衡等权组合回测、可检索双库数据字典 |
+| 选做 · 其它功能 | 独立于快照回滚的操作审计日志（支持动作筛选）、同源两期快照逐行差异对比、安全与加密状态总览 |
 
 ## 边界与排查
 

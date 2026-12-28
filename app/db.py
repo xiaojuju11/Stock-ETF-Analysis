@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from .source import STORE, now
+from .security import cipher, seal, unseal
 
 DDL = """
 CREATE TABLE IF NOT EXISTS jobs(
@@ -101,6 +102,14 @@ def init():
         con.execute("PRAGMA journal_mode=WAL")
         _migrate(con)
         con.executescript(DDL)
+        rows = con.execute("SELECT key,value FROM settings").fetchall()
+        box = cipher(db_path(), create=not any(r["value"].startswith("enc:") for r in rows))
+        for key, value in rows:
+            if value.startswith("enc:"):
+                unseal(box, key, value)
+            else:
+                con.execute("UPDATE settings SET value=? WHERE key=?",
+                            (seal(box, key, json.loads(value)), key))
 
 
 def query(sql, *params):
@@ -117,19 +126,21 @@ def get_setting(key, default=None):
     rows = query("SELECT value FROM settings WHERE key=?", key)
     if not rows:
         return default
-    try:
-        return json.loads(rows[0]["value"])
-    except (TypeError, ValueError):
-        return default
+    return unseal(cipher(db_path()), key, rows[0]["value"])
 
 
 def set_setting(key, value):
-    execute(
-        "INSERT INTO settings(key,value) VALUES(?,?) "
-        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        key,
-        json.dumps(value, ensure_ascii=False),
-    )
+    set_settings({key: value})
+
+
+def set_settings(values):
+    box = cipher(db_path())
+    with connect() as con:
+        con.executemany(
+            "INSERT INTO settings(key,value) VALUES(?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [(key, seal(box, key, value)) for key, value in values.items()],
+        )
 
 
 def save_frame(con, table, run, frame):

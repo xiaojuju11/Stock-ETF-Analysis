@@ -45,3 +45,35 @@ def test_fetch_fallback(monkeypatch):
 
     monkeypatch.setattr(source, "read_pair", read)
     assert source.fetch("512800", "ETF", "20261215") == "ok"
+
+
+def test_manual_collect_requests_today(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    monkeypatch.setenv("ETF_DB", str(tmp_path / "manual.db"))
+    monkeypatch.setenv("ETF_MODE", "manual")
+    monkeypatch.setattr(
+        source, "now", lambda: datetime(2026, 12, 28, 15, 10, tzinfo=source.ZONE)
+    )
+    assert source.last_close() == "20261227"
+    seen = {}
+
+    def fake_launch(mode, trees=48, end=None):
+        seen.update(mode=mode, trees=trees, end=end)
+        return 7
+
+    monkeypatch.setattr(pipeline, "launch", fake_launch)
+    with TestClient(app, base_url="https://127.0.0.1") as c:
+        assert c.post(
+            "/api/setup", json={"username": "admin1", "password": "strong-password-1"}
+        ).is_success
+        res = c.post("/api/collect/market")
+        assert res.status_code == 200
+        assert res.json() == {"job": 7, "requested_end": "20261228"}
+        assert seen == {"mode": "market", "trees": 48, "end": "20261228"}
+        res_demo = c.post("/api/collect/demo")
+        assert res_demo.status_code == 200
+        assert res_demo.json() == {"job": 7, "requested_end": "20261227"}
+        assert seen == {"mode": "demo", "trees": 48, "end": None}

@@ -2,7 +2,7 @@
 
 import numpy as np
 import pandas as pd
-from sklearn.ensemble import GradientBoostingRegressor, RandomForestRegressor
+from sklearn.ensemble import GradientBoostingRegressor, RandomForestRegressor, ExtraTreesRegressor
 from sklearn.linear_model import Ridge
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
@@ -71,7 +71,7 @@ def score(group):
     }
 
 
-def train(q, trees=48):
+def train(q, trees=48, *, algorithm=None, version=None):
     frame, days = features(q)
     v, t = days[int(len(days) * 0.70)], days[int(len(days) * 0.85)]
     train = frame[(frame.target_end < v) & frame.actual.notna()]
@@ -116,9 +116,15 @@ def train(q, trees=48):
             random_state=42,
         ),
     ]
+    candidates = dict(zip(METHODS, models))
+    if algorithm:
+        candidates["极端随机树"] = ExtraTreesRegressor(
+            n_estimators=trees,max_depth=8,min_samples_leaf=25,random_state=42,n_jobs=2)
+        candidates = {version: candidates[algorithm]}
+        details.update(algorithm=algorithm, version=version)
     scores = {}
     forecasts = []
-    for name, model in zip(METHODS, models):
+    for name, model in candidates.items():
         if model is None:
             values = final.vol5.to_numpy()
         else:
@@ -139,5 +145,5 @@ def train(q, trees=48):
         forecasts.append(
             tested[["model", "code", "day", "actual", "prediction", "target_end"]]
         )
-    details["selected"] = min(METHODS[1:], key=lambda m: scores[m]["validation"]["mae"])
+    details["selected"] = version or min(METHODS[1:], key=lambda m: scores[m]["validation"]["mae"])
     return details, scores, pd.concat(forecasts, ignore_index=True)

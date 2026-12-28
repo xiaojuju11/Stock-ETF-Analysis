@@ -5,12 +5,15 @@ from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
 
-url = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8765"
+url = sys.argv[1] if len(sys.argv) > 1 else "https://127.0.0.1:8765"
+username = sys.argv[2] if len(sys.argv) > 2 else "owner"
+password = sys.argv[3] if len(sys.argv) > 3 else "smoke-test-123"
 out = Path("output/playwright")
 out.mkdir(exist_ok=True, parents=True)
 with sync_playwright() as pw:
     browser = pw.chromium.launch(channel="chrome", headless=True)
-    p = browser.new_page(viewport={"width": 1440, "height": 1000})
+    ctx = browser.new_context(viewport={"width": 1440, "height": 1000}, ignore_https_errors=True)
+    p = ctx.new_page()
     errors = []
     p.on("pageerror", lambda err: errors.append(str(err)))
     p.set_default_timeout(18000)
@@ -31,6 +34,13 @@ with sync_playwright() as pw:
         expect(p.locator("h1")).to_have_text(name, timeout=12000)
 
     p.goto(url)
+    # Handle initial admin setup or login screen when unauthenticated
+    if p.locator("#authForm").is_visible():
+        p.fill("#authUsername", username)
+        p.fill("#authPassword", password)
+        if p.locator("#authConfirm").is_visible():
+            p.fill("#authConfirm", password)
+        p.click("#authSubmit")
     p.wait_for_selector("#mainPlot .main-svg")
     shot("overview")
     p.locator("#season").scroll_into_view_if_needed()

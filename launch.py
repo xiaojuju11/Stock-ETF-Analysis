@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import socket
+import ssl
 import sys
 import threading
 import time
@@ -18,18 +19,19 @@ def port_in_use(port, host="127.0.0.1"):
         return sock.connect_ex((host, port)) == 0
 
 
-def ready(url):
+def ready(url, cert=None):
     try:
-        with urllib.request.urlopen(url + "/api/state", timeout=1) as res:
+        ctx = ssl.create_default_context(cafile=str(cert)) if cert else None
+        with urllib.request.urlopen(url + "/api/session", timeout=1,context=ctx) as res:
             body = json.load(res)
-            return "sectors" in body and "runs" in body and "schedule" in body
+            return body.get("app") == "stock-etf"
     except (OSError, ValueError):
         return False
 
 
-def open_after_start(url):
+def open_after_start(url,cert):
     for _ in range(120):
-        if ready(url):
+        if ready(url,cert):
             webbrowser.open(url)
             return
         time.sleep(0.5)
@@ -46,11 +48,14 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int)
     args = parser.parse_args()
     port = args.port or (8766 if args.demo else 8765)
-    url = f"http://127.0.0.1:{port}"
+    url = f"https://127.0.0.1:{port}"
     if args.demo:
         os.environ["ETF_MODE"] = "demo"
         os.environ["ETF_DB"] = str(Path(__file__).resolve().parent / "data" / "demo.db")
-    if ready(url):
+    from app import db, security
+    cert,key = security.tls_files(db.db_path())
+    print("本机 HTTPS 证书",cert,flush=True)
+    if ready(url,cert):
         print("Already running at", url)
         if not args.no_browser:
             webbrowser.open(url)
@@ -64,5 +69,6 @@ if __name__ == "__main__":
         import uvicorn
 
         if not args.no_browser:
-            threading.Thread(target=open_after_start, args=(url,), daemon=True).start()
-        uvicorn.run("app.main:app", host="127.0.0.1", port=port)
+            threading.Thread(target=open_after_start, args=(url,cert), daemon=True).start()
+        uvicorn.run("app.main:app", host="127.0.0.1", port=port,
+                    ssl_certfile=str(cert),ssl_keyfile=str(key),proxy_headers=False)

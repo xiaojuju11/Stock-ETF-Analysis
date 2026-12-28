@@ -117,7 +117,7 @@ def view(sector, start="", end="", run=0, code="", kind=""):
         sessions = bundle["sessions"]
         models = _rows(
             con,
-            "SELECT model,scores,enabled FROM model_runs WHERE run=? ORDER BY rowid",
+            "SELECT model,scores,enabled,settings FROM model_runs WHERE run=? ORDER BY rowid",
             run,
         )
         annual = _rows(
@@ -133,6 +133,7 @@ def view(sector, start="", end="", run=0, code="", kind=""):
         pred = _rows(
             con,
             """SELECT f.* FROM forecasts f JOIN instruments i ON f.run=i.run AND f.code=i.code
+            JOIN model_runs m ON m.run=f.run AND m.model=f.model AND m.enabled=1
             WHERE f.run=? AND i.sector=? AND f.day BETWEEN ? AND ? ORDER BY f.day""",
             run,
             sector,
@@ -168,6 +169,9 @@ def view(sector, start="", end="", run=0, code="", kind=""):
     baseline = "历史基线"
     for m in models:
         m["scores"] = json.loads(m["scores"])
+        settings=json.loads(m.pop("settings"))
+        m["trees"] = None if m["model"] in ("历史基线","岭回归") else settings.get("trees")
+        m["created"] = settings.get("created",info["created"])
     best = info["summary"]["selected"]
     scores = {m["model"]: m["scores"]["test"] for m in models}
     findings.append(

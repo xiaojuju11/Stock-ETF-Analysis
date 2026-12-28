@@ -18,6 +18,26 @@ def test_publish(tmp_path, monkeypatch):
     assert cfg["schema"] == 2
     backups = backup.list_backups()
     assert len(backups) == 1 and backups[0]["reason"] == "auto"
+    events = [r["message"] for r in db.query("SELECT message FROM events")]
+    assert any(m.startswith("[清洗统计]") and f"检测总数 {len(raw)} 条" in m for m in events)
+    assert any(m.startswith("[缺失处理]") and "不填零" in m for m in events)
+    assert any(m.startswith("[异常标记]") and "大幅波动" in m for m in events)
+    sample_lines = pipeline.cleaning_logs(
+        {
+            "input": 25164,
+            "duplicates": 1,
+            "conflict": 2,
+            "invalid": 3,
+            "unknown": 0,
+            "clean": 25158,
+            "missing": 15,
+            "extreme": 51,
+            "by_code": {"688012": {"missing": 9}, "688981": {"missing": 6}},
+        }
+    )
+    assert "去重删除 1 条" in sample_lines[0]
+    assert "688012 缺 9 天" in sample_lines[1] and "688981 缺 6 天" in sample_lines[1]
+    assert "51 条" in sample_lines[2]
     monkeypatch.setattr(pipeline.source, "collect", lambda *_: raw.head(5))
     pipeline.launch("market", False, 3)
     assert (

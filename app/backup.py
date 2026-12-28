@@ -33,7 +33,7 @@ def _read_reason(path):
                 return meta["reason"]
         except (OSError, ValueError):
             pass
-    for tag in ("pre-restore", "manual", "auto"):
+    for tag in ("pre-restore", "manual", "auto", "scheduled"):
         if f"-{tag}-" in path.name:
             return tag
     return "unknown"
@@ -72,11 +72,17 @@ def _inspect(path):
         con.close()
 
 
+def _own_files(folder):
+    prefix = re.escape(db.db_path().stem)
+    return [p for p in folder.glob("*.db")
+            if re.fullmatch(prefix + r"-\d{8}-\d{6}-(auto|manual|scheduled|pre-restore)-[a-f0-9]+\.db",p.name)]
+
+
 def _prune(folder, keep, protect=None, keep_newest=None):
     if not keep or keep < 1:
         return
     files = sorted(
-        folder.glob("*.db"),
+        _own_files(folder),
         key=lambda p: (p.stat().st_mtime_ns, p.name),
         reverse=True,
     )
@@ -138,7 +144,7 @@ def list_backups():
     folder = backup_dir()
     items = []
     files = sorted(
-        folder.glob("*.db"),
+        _own_files(folder),
         key=lambda p: (p.stat().st_mtime_ns, p.name),
         reverse=True,
     )
@@ -210,6 +216,8 @@ def restore_backup(name, on_restored=None):
     if integrity != "ok":
         raise ValueError(f"备份文件已损坏：{integrity}")
     _validate_schema(source_file)
+    if not name.startswith(db.db_path().stem + "-"):
+        raise ValueError("不能恢复其它行情库的备份")
     target_path = db.db_path()
     pre_meta = None
     if target_path.exists():
@@ -302,9 +310,29 @@ def dictionary():
             },
             {
                 "table": "settings",
-                "desc": "持久化用户偏好（自选标的列表与波动预警阈值）",
+                "desc": "持久化用户偏好（按用户隔离的自选标的列表与波动预警阈值）",
                 "keys": "key (PK)",
-                "fields": "key, value (JSON)",
+                "fields": "key, value (Fernet AES-128-CBC + HMAC 密文)",
+            },
+        ],
+        "security_tables": [
+            {
+                "table": "users",
+                "desc": "独立账号库：本地用户与管理员/普通用户角色",
+                "keys": "id (PK), username (UNIQUE)",
+                "fields": "username, password_hash (Argon2id), role, active",
+            },
+            {
+                "table": "sessions",
+                "desc": "独立账号库：服务端会话令牌摘要与过期时间",
+                "keys": "digest (PK)",
+                "fields": "digest (SHA-256), uid, expires",
+            },
+            {
+                "table": "audit_logs",
+                "desc": "独立账号库：安全登录与管理操作审计日志（不随行情快照回滚）",
+                "keys": "id (PK)",
+                "fields": "at, actor, role, action, target, outcome, detail",
             },
         ],
         "indicators": [

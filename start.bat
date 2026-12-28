@@ -2,7 +2,7 @@
 setlocal
 cd /d "%~dp0"
 if not exist ".venv\Scripts\python.exe" goto create_env
-".venv\Scripts\python.exe" -c "import uvicorn, fastapi, pandas, sklearn, plotly, docx, openpyxl, akshare" >nul 2>nul
+".venv\Scripts\python.exe" -c "import uvicorn, fastapi, pandas, sklearn, plotly, docx, openpyxl, akshare, argon2, cryptography" >nul 2>nul
 if not errorlevel 1 goto ready
 echo Existing .venv is missing required packages; retrying dependency install...
 goto install_deps
@@ -33,7 +33,7 @@ goto verify_deps
 ".venv\Scripts\python.exe" -m pip install -r requirements.txt
 if errorlevel 1 goto failed
 :verify_deps
-".venv\Scripts\python.exe" -c "import uvicorn, fastapi, pandas, sklearn, plotly, docx, openpyxl, akshare" >nul 2>nul
+".venv\Scripts\python.exe" -c "import uvicorn, fastapi, pandas, sklearn, plotly, docx, openpyxl, akshare, argon2, cryptography" >nul 2>nul
 if errorlevel 1 goto failed
 :ready
 ".venv\Scripts\python.exe" launch.py %*

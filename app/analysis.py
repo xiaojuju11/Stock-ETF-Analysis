@@ -8,7 +8,8 @@ from .universe import META
 SCALE = np.sqrt(252)
 
 
-def prepare(raw):
+def prepare(raw, meta=None):
+    target_meta = meta if meta is not None else META
     q = raw.copy()
     keys = ["code", "day"]
     ids = ["price", "volume", "adj"]
@@ -27,7 +28,7 @@ def prepare(raw):
         & np.isfinite(q[ids]).all(axis=1)
     )
     stats["invalid"] = int((~valid).sum())
-    q = q[valid].merge(META, how="left", on="code", validate="many_to_one")
+    q = q[valid].merge(target_meta, how="left", on="code", validate="many_to_one")
     stats["unknown"] = int(q.name.isna().sum())
     q = q[q.name.notna()].sort_values(keys)
     # Preserve gaps in both the return and the subsequent rolling window.

@@ -15,20 +15,24 @@
         <a href="#overview" class="brand"
           ><img width="33" height="33" src="/mark.svg" alt="" />同行研析</a
         >
-        <nav aria-label="主导航">
+        <nav aria-label="主导航" id="mainNav">
           <a href="#overview">行业对比</a><a href="#records">行情明细</a
           ><a href="#models">波动预测</a><a href="#portfolio">组合回测</a
-          ><a href="#jobs">数据中心</a>
+          ><a href="#lookup">代码快查</a><a href="#jobs">数据中心</a>
         </nav>
-        <a class="status" href="#jobs" id="status"></a>
+        <div class="head-right">
+          <a class="status" href="#jobs" id="status"></a>
+          <div class="user-menu" id="userMenu" hidden></div>
+        </div>
       </div>
     </header>
     <main class="wrap">
+      <section id="authGate" hidden></section>
       <section id="toolbar"></section>
       <section id="notice" aria-live="polite"></section>
-      <div id="content"><p class="panel loading">正在读取行情快照…</p></div>
+      <div id="content"><p class="panel loading">正在验证登录状态…</p></div>
       <footer>
-        同行研析　 /　 日频收盘数据　 /　 课程研究用途　
+        同行研析　 /　 日频收盘数据　 /　 HTTPS 加密传输　 /　 课程研究用途　
         <span>历史表现无法保证未来收益</span>
       </footer>
     </main>

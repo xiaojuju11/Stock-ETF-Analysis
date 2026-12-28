@@ -15,7 +15,7 @@ from . import backup, db, source
 from .analysis import aggregate, prepare
 from .learning import train
 from .replay import replay
-from .universe import META
+from .universe import GROUPS, META, build_meta
 
 lock = threading.Lock()
 
@@ -24,7 +24,53 @@ def encode(data):
     return json.dumps(data, ensure_ascii=False, allow_nan=False)
 
 
-def publish(raw, mode, trees=48):
+def cleaning_logs(quality):
+    """Build human-readable cleaning & missing-value audit lines for console and events."""
+    missing_items = sorted(
+        (code, int(info.get("missing", 0)))
+        for code, info in (quality.get("by_code") or {}).items()
+        if int(info.get("missing", 0)) > 0
+    )
+    missing_detail = (
+        "，".join(f"{code} 缺 {count} 天" for code, count in missing_items)
+        if missing_items
+        else "无缺失"
+    )
+    line_clean = (
+        f"[清洗统计] 检测总数 {quality['input']} 条 | "
+        f"去重删除 {quality['duplicates']} 条 | "
+        f"冲突隔离 {quality['conflict']} 条 | "
+        f"无效删除 {quality['invalid']} 条 | "
+        f"未知代码 {quality['unknown']} 条 | "
+        f"保留 {quality['clean']} 条"
+    )
+    line_missing = (
+        f"[缺失处理] 透视矩阵缺失 {quality['missing']} 个（{missing_detail}），"
+        "按“不填零、不插值、留空并延续滚动窗口、含缺口区间不报最大回撤”处理"
+    )
+    line_extreme = (
+        f"[异常标记] 单日涨跌幅绝对值大于 10% 共 {quality['extreme']} 条，"
+        "保留真实行情并标注为“大幅波动”"
+    )
+    return [line_clean, line_missing, line_extreme]
+
+
+def active_groups():
+    custom = db.get_setting("custom_groups", {})
+    merged = dict(GROUPS)
+    if isinstance(custom, dict):
+        for sector, items in custom.items():
+            if sector not in merged and isinstance(items, (list, tuple)) and len(items) == 5:
+                merged[sector] = tuple(items)
+    return merged
+
+
+def active_meta():
+    return build_meta(active_groups())
+
+
+def publish(raw, mode, trees=48, log=None, meta=None):
+    target_meta = meta if meta is not None else META
     signature = (
         raw.drop(columns="fetched")
         .sort_values(["day", "code"])
@@ -39,13 +85,19 @@ def publish(raw, mode, trees=48):
         "numpy": np.__version__,
     }
     key = hashlib.sha256(
-        (mode + signature + META.to_csv(index=False) + encode(config)).encode()
+        (mode + signature + target_meta.to_csv(index=False) + encode(config)).encode()
     ).hexdigest()
-    old = db.query("SELECT id FROM runs WHERE fingerprint=?", key)
+    old = db.query("SELECT id,quality FROM runs WHERE fingerprint=?", key)
     if old:
+        if log:
+            for line in cleaning_logs(json.loads(old[0]["quality"])):
+                log(line)
         return old[0]["id"]
-    clean, quality = prepare(raw)
-    if set(clean.code) != set(META.code):
+    clean, quality = prepare(raw, meta=target_meta)
+    if log:
+        for line in cleaning_logs(quality):
+            log(line)
+    if set(clean.code) != set(target_meta.code):
         raise ValueError("样本不全，暂不发布")
     measures = aggregate(clean)
     info, scores, forecast = train(clean, trees)
@@ -54,7 +106,7 @@ def publish(raw, mode, trees=48):
             "INSERT INTO runs(created,mode,fingerprint,quality,config,summary) VALUES(?,?,?,?,?,?)",
             (db.stamp(), mode, key, encode(quality), encode(config), encode(info)),
         ).lastrowid
-        db.save_frame(con, "instruments", run, META)
+        db.save_frame(con, "instruments", run, target_meta)
         db.save_frame(con, "raw_quotes", run, raw)
         db.save_frame(
             con,
@@ -77,6 +129,28 @@ def publish(raw, mode, trees=48):
     return run
 
 
+def register(run, algorithm, trees):
+    """Train only the requested estimator on the exact stored snapshot."""
+    with db.connect() as con:
+        if not con.execute("SELECT 1 FROM runs WHERE id=?",(run,)).fetchone():
+            raise ValueError("快照不存在")
+        q = pd.read_sql("""SELECT c.day,c.code,c.adj,c.volume,c.ret,i.kind
+            FROM clean_quotes c JOIN instruments i USING(run,code)
+            WHERE c.run=? ORDER BY c.code,c.day""",con,params=(run,))
+        existing = {r[0] for r in con.execute("SELECT model FROM model_runs WHERE run=?",(run,))}
+    serial = 2 if algorithm in existing else 1
+    while f"{algorithm} v{serial}" in existing:
+        serial += 1
+    version = f"{algorithm} v{serial}"
+    info,scores,pred = train(q, trees,algorithm=algorithm,version=version)
+    info.update(created=db.stamp(),sklearn=sklearn.__version__)
+    with db.connect() as con:
+        con.execute("INSERT INTO model_runs(run,model,settings,scores) VALUES(?,?,?,?)",
+                    (run,version,encode(info),encode(scores[version])))
+        db.save_frame(con,"forecasts",run,pred.astype(object).where(pred.notna(),None))
+    return {"model":version,"test":scores[version]["test"]}
+
+
 def latest():
     rows = db.query("SELECT run FROM jobs WHERE status='完成' ORDER BY id DESC LIMIT 1")
     return rows[0]["run"] if rows else None
@@ -87,10 +161,19 @@ def run_job(job, mode, end, trees):
         db.execute("INSERT INTO events VALUES(?,?,?)", job, db.stamp(), message)
         db.execute("UPDATE jobs SET message=? WHERE id=?", message, job)
 
+    def emit_cleaning(message):
+        print(message, flush=True)
+        progress(message)
+
     try:
-        raw = source.collect(end, progress) if mode == "market" else replay()
+        target_meta = META if mode == "demo" else active_meta()
+        raw = (
+            source.collect(end, progress, meta=target_meta)
+            if mode == "market"
+            else replay()
+        )
         progress(f"已读入 {len(raw)} 行，正在清洗、评估模型")
-        run = publish(raw, mode, trees)
+        run = publish(raw, mode, trees, log=emit_cleaning, meta=target_meta)
         db.execute(
             "UPDATE jobs SET status=?,message=?,finished=?,run=? WHERE id=?",
             "完成",
@@ -127,10 +210,10 @@ def run_job(job, mode, end, trees):
         lock.release()
 
 
-def launch(mode="market", background=True, trees=48):
+def launch(mode="market", background=True, trees=48, end=None):
     if not lock.acquire(blocking=False):
         return None
-    end = source.last_close()
+    end = end or source.last_close()
     try:
         job = db.execute(
             "INSERT INTO jobs(mode,started,status,message,requested_end) VALUES(?,?,?,?,?)",
@@ -149,6 +232,31 @@ def launch(mode="market", background=True, trees=48):
     else:
         run_job(*args)
     return job
+
+
+def scheduled_backup():
+    now = source.now()
+    if now.hour < 20 or not lock.acquire(blocking=False):
+        return
+    try:
+        prefix = f"{db.db_path().stem}-{now:%Y%m%d}-"
+        if not any(p.name.startswith(prefix) for p in backup.backup_dir().glob("*-scheduled-*.db")):
+            meta = backup.create_backup(reason="scheduled")
+            from . import auth
+
+            auth.audit("system", "system", "定时备份", meta["name"], detail=f"快照={meta['runs']}")
+            return meta
+    finally:
+        lock.release()
+
+
+def backup_loop(stop):
+    while not stop.is_set():
+        try:
+            scheduled_backup()
+        except Exception:
+            traceback.print_exc()
+        stop.wait(60)
 
 
 def schedule(stop):
