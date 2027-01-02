@@ -77,3 +77,13 @@ def test_manual_collect_requests_today(monkeypatch, tmp_path):
         assert res_demo.status_code == 200
         assert res_demo.json() == {"job": 7, "requested_end": "20261227"}
         assert seen == {"mode": "demo", "trees": 48, "end": None}
+
+
+def test_scheduled_backup_skips_empty_db(monkeypatch, tmp_path):
+    monkeypatch.setenv("ETF_DB", str(tmp_path / "empty.db"))
+    monkeypatch.setattr(
+        source, "now", lambda: datetime(2026, 12, 28, 21, 5, tzinfo=source.ZONE)
+    )
+    db.init()
+    assert pipeline.scheduled_backup() is None
+    assert not list((tmp_path / "backups").glob("*.db"))

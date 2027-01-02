@@ -239,6 +239,8 @@ def scheduled_backup():
     if now.hour < 20 or not lock.acquire(blocking=False):
         return
     try:
+        if not db.query("SELECT 1 FROM runs LIMIT 1"):
+            return
         prefix = f"{db.db_path().stem}-{now:%Y%m%d}-"
         if not any(p.name.startswith(prefix) for p in backup.backup_dir().glob("*-scheduled-*.db")):
             meta = backup.create_backup(reason="scheduled")
@@ -251,12 +253,11 @@ def scheduled_backup():
 
 
 def backup_loop(stop):
-    while not stop.is_set():
+    while not stop.wait(60):
         try:
             scheduled_backup()
         except Exception:
             traceback.print_exc()
-        stop.wait(60)
 
 
 def schedule(stop):

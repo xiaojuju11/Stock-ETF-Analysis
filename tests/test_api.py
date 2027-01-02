@@ -377,7 +377,7 @@ def test_dynamic_industry_pool_and_symbol_lookup(tmp_path, monkeypatch):
         assert c.post(
             "/api/setup", json={"username": "admin1", "password": "strong-password-1"}
         ).is_success
-        pipeline.launch("demo", False, 8)
+        assert pipeline.launch("demo", False, 8) is not None
         assert c.post(
             "/api/users",
             json={"username": "viewer", "password": "user-password-1", "role": "user"},
